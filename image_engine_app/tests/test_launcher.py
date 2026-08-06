@@ -17,8 +17,8 @@ from image_engine_app.ui.desktop_runtime import resolve_runtime_icon_candidates
 class LauncherTests(unittest.TestCase):
     def test_public_identity_is_sprite_factory(self) -> None:
         self.assertEqual("Sprite Factory", APP_NAME)
-        self.assertEqual("1.2.4", APP_VERSION)
-        self.assertEqual("Sprite Factory v1.2.4", APP_TITLE)
+        self.assertEqual("1.2.5", APP_VERSION)
+        self.assertEqual("Sprite Factory v1.2.5", APP_TITLE)
 
     def test_app_startup_arguments_do_not_leak_into_qt_arguments(self) -> None:
         startup = parse_startup_arguments(["--app-data-dir", ".\\runtime", "-platform", "offscreen"])

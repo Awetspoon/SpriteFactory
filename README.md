@@ -6,14 +6,18 @@
 
 Sprite Factory is a focused Windows editor for sprites, animated GIFs, icons, photos, and other image assets. Import one file or a whole collection, compare the source with the edited result, make precise adjustments, and export individual files or a complete batch.
 
-[**Download Sprite Factory for Windows**](https://github.com/Awetspoon/SpriteFactory/releases/latest) | [Update Notes](docs/RELEASE_1.2.4.md) | [Help and troubleshooting](docs/TROUBLESHOOTING.md)
+[**Download Sprite Factory for Windows**](https://github.com/Awetspoon/SpriteFactory/releases/latest) | [Update Notes](docs/RELEASE_1.2.5.md) | [Help and troubleshooting](docs/TROUBLESHOOTING.md)
 
-![Sprite Factory editor](docs/sprite-factory-1.2.4-ui.png)
+![Sprite Factory editor](docs/sprite-factory-1.2.5-ui.png)
+
+## Status
+
+Sprite Factory `1.2.5` is the current Windows release. It is a desktop application for Windows 10 and 11, with a verified one-file executable available from the GitHub Releases page.
 
 ## Download And Start
 
 1. Open the [latest GitHub release](https://github.com/Awetspoon/SpriteFactory/releases/latest).
-2. Under **Assets**, download `SpriteFactory-v1.2.4-win64.exe`.
+2. Under **Assets**, download `SpriteFactory-v1.2.5-win64.exe`.
 3. Open the downloaded file. No installer or Python setup is required.
 4. Use **File > Add Files** or **File > Add Folder** to begin.
 
@@ -66,6 +70,13 @@ Batch Manager keeps queue processing separate from the live editor. Choose one c
 
 Animated GIF preview and export preserve frame timing, looping, transparency, palette, and dithering choices through the shared frame pipeline.
 
+## Technology
+
+- Python 3.11 or newer
+- PySide6 desktop interface
+- Pillow image processing
+- PyInstaller Windows packaging
+
 ## Privacy And Local Data
 
 Local image editing and export happen on your computer. Web Sources makes network requests only to pages and files you ask it to scan or download. Settings, sessions, caches, logs, and default exports are stored in the app's local data directory and are not committed to this repository.
@@ -82,6 +93,8 @@ pip install -e .
 powershell -ExecutionPolicy Bypass -File .\run_app.ps1
 ```
 
+To keep development data separate from your normal app data, set `IMAGE_ENGINE_APPDATA_DIR` in a local `.env` file. The tracked [`.env.example`](.env.example) shows the supported setting without including any private values.
+
 ## Build And Test
 
 Build the verified single-file Windows release:
@@ -96,11 +109,23 @@ Run the repository health audit:
 powershell -ExecutionPolicy Bypass -File .\RUN_AUDIT.ps1
 ```
 
-The release build runs the complete automated suite and a frozen-application launch test before producing `.local\release\SpriteFactory-v1.2.4-win64.exe`. Generated builds, runtime data, caches, and local settings are ignored by Git.
+The release build runs the complete automated suite and a frozen-application launch test before producing `.local\release\SpriteFactory-v1.2.5-win64.exe`. Generated builds, runtime data, caches, and local settings are ignored by Git.
+
+## Project Layout
+
+- `image_engine_app/app/` contains startup, persistence, services, and application workflows.
+- `image_engine_app/engine/` contains image ingest, analysis, processing, batch, export, presets, and models.
+- `image_engine_app/ui/` contains the PySide6 desktop interface and dialogs.
+- `image_engine_app/tests/` contains automated unit, architecture, and UI smoke coverage.
+- `docs/` contains update notes, support guidance, and release documentation.
+
+## Contributing
+
+Keep changes focused, run the automated suite and repository audit, and avoid committing runtime data, builds, local settings, or private URLs. See the [release checklist](docs/RELEASE_CHECKLIST.md) before publishing a Windows build.
 
 ## Documentation
 
-- [Update notes](docs/RELEASE_1.2.4.md)
+- [Update notes](docs/RELEASE_1.2.5.md)
 - [Troubleshooting](docs/TROUBLESHOOTING.md)
 - [Web Sources guide](docs/WEB_SOURCES_README.md)
 - [Project structure](docs/PROJECT_STRUCTURE.md)

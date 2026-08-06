@@ -34,7 +34,6 @@ This document describes the intended repository layout for Sprite Factory.
 - `image_engine_app/engine/process/preset_application.py` is the shared preset compatibility, detected-baseline, mode, and heavy-job plan used by Workspace and Batch.
 - `image_engine_app/ui/main_window/edit_coordinator.py` turns Qt edit requests into application-service calls; widgets do not mutate assets.
 - `image_engine_app/engine/` must not import `image_engine_app.app`, `image_engine_app.ui`, or PySide6.
-- The controlled replacement sequence is documented in `docs/STAGED_REBUILD.md`.
 
 ## Repository support files
 
@@ -45,7 +44,6 @@ This document describes the intended repository layout for Sprite Factory.
 - `run_app.ps1` — local development launcher.
 - `build_exe.ps1` / `build_exe_onefile.ps1` — Windows packaging helpers.
 - `RUN_AUDIT.ps1` — repository audit entry point.
-- `BUILD_LOCK.md` — locked build-next checklist that intentionally stays at repo root.
 - App icon assets live under `image_engine_app/assets/icons/` and are bundled by the PyInstaller specs.
 
 ## Generated or local-only paths

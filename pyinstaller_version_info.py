@@ -5,8 +5,8 @@
 
 VSVersionInfo(
     ffi=FixedFileInfo(
-        filevers=(1, 2, 4, 0),
-        prodvers=(1, 2, 4, 0),
+        filevers=(1, 2, 5, 0),
+        prodvers=(1, 2, 5, 0),
         mask=0x3F,
         flags=0x0,
         OS=0x40004,
@@ -20,13 +20,13 @@ VSVersionInfo(
                 StringTable(
                     "040904B0",
                     [
-                        StringStruct("CompanyName", "Marcus Apps"),
+                        StringStruct("CompanyName", "Sprite Factory"),
                         StringStruct("FileDescription", "Sprite Factory"),
-                        StringStruct("FileVersion", "1.2.4"),
+                        StringStruct("FileVersion", "1.2.5"),
                         StringStruct("InternalName", "SpriteFactory"),
                         StringStruct("OriginalFilename", "SpriteFactory.exe"),
                         StringStruct("ProductName", "Sprite Factory"),
-                        StringStruct("ProductVersion", "1.2.4"),
+                        StringStruct("ProductVersion", "1.2.5"),
                     ],
                 )
             ]

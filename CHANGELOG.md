@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.5 - 2026-08-06
+- Simplified Batch Rules so the preset chooser appears only when a batch run is configured to apply one preset.
+- Moved Final preview rendering off the main interface path and added cancellation for stale results when newer controls change.
+- Added shared output limits, setting validation, and source profiling across preview, batch, and export work.
+- Added workspace change tracking and safe recovery for interrupted editing sessions.
+- Removed obsolete internal release-planning material and neutralized package metadata for a cleaner public repository.
+- Refreshed public documentation, release guidance, and the current application screenshot.
+
 ## 1.2.4 - 2026-07-17
 - Reordered Find Linked Pages into a clear choose-or-paste, discover, filter, select, and scan workflow.
 - Allowed direct index or category URLs in the discovery source field instead of mistaking them for result-filter text.

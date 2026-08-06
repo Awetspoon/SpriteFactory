@@ -47,10 +47,11 @@ if (!(Test-Path ".\.venv")) { python -m venv .venv }
 if (!(Test-PythonImports @("PyInstaller", "PIL", "PySide6", "setuptools"))) {
   python -m pip install --upgrade pip setuptools wheel
   if ($LASTEXITCODE -ne 0) { throw "pip bootstrap failed with exit code $LASTEXITCODE" }
-
-  python -m pip install --no-build-isolation -e ".[build]"
-  if ($LASTEXITCODE -ne 0) { throw "editable install failed with exit code $LASTEXITCODE" }
 }
+
+# Refresh the editable package every build so its metadata matches pyproject.toml.
+python -m pip install --no-build-isolation -e ".[build]"
+if ($LASTEXITCODE -ne 0) { throw "editable install failed with exit code $LASTEXITCODE" }
 
 python -m unittest discover -s image_engine_app\tests -p "test_*.py"
 if ($LASTEXITCODE -ne 0) { throw "tests failed with exit code $LASTEXITCODE" }

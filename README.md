@@ -12,12 +12,12 @@ Sprite Factory is a focused Windows editor for sprites, animated GIFs, icons, ph
 
 ## Status
 
-Sprite Factory `1.2.5` is the current Windows release. It is a desktop application for Windows 10 and 11, with a verified one-file executable available from the GitHub Releases page.
+Sprite Factory `1.2.5` is the current source version. It is a desktop application for Windows 10 and 11, and its verified one-file Windows build is ready for the next GitHub release.
 
 ## Download And Start
 
 1. Open the [latest GitHub release](https://github.com/Awetspoon/SpriteFactory/releases/latest).
-2. Under **Assets**, download `SpriteFactory-v1.2.5-win64.exe`.
+2. Under **Assets**, download the Windows executable listed for that release.
 3. Open the downloaded file. No installer or Python setup is required.
 4. Use **File > Add Files** or **File > Add Folder** to begin.
 

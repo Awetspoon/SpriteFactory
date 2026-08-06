@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import Enum
@@ -16,6 +17,7 @@ from image_engine_app.engine.models import (
     normalize_background_removal_mode,
 )
 from image_engine_app.engine.process.asset_preview import render_asset_preview
+from image_engine_app.engine.process.bounds import clamp_setting_value
 from image_engine_app.engine.process.edit_baseline import (
     clear_generated_outputs,
     ensure_detected_settings,
@@ -26,7 +28,7 @@ from image_engine_app.engine.process.edit_impact import (
     has_visible_settings_changes,
     setting_impact,
 )
-from image_engine_app.engine.process.errors import ProcessingError
+from image_engine_app.engine.process.errors import ProcessingCancelled, ProcessingError
 from image_engine_app.engine.process.output_size import apply_output_size_choice
 
 
@@ -62,6 +64,12 @@ class AssetEditService:
         group = getattr(asset.edit_state.settings, group_name)
         current = getattr(group, field_name)
         resolved = self._coerce_setting_value(current, value)
+        resolved = clamp_setting_value(
+            group_name,
+            field_name,
+            resolved,
+            mode=asset.edit_state.mode,
+        )
 
         if group_name == "alpha" and field_name == "background_removal_mode":
             resolved = normalize_background_removal_mode(resolved).value
@@ -198,11 +206,17 @@ class AssetEditService:
         asset: AssetRecord,
         *,
         output_stem: str = "final",
+        cancel_requested: Callable[[], bool] | None = None,
     ) -> AssetEditResult:
         """Explicitly rebuild Final from the current EditState."""
 
         clear_generated_outputs(asset)
-        return self._render_result(asset, changed=False, output_stem=output_stem)
+        return self._render_result(
+            asset,
+            changed=False,
+            output_stem=output_stem,
+            cancel_requested=cancel_requested,
+        )
 
     def ensure_final(self, asset: AssetRecord) -> AssetEditResult:
         """Reuse the exact source until the user makes a visible edit."""
@@ -242,6 +256,7 @@ class AssetEditService:
         *,
         changed: bool,
         output_stem: str = "final",
+        cancel_requested: Callable[[], bool] | None = None,
     ) -> AssetEditResult:
         if not self._has_visible_edits(asset):
             clear_generated_outputs(asset)
@@ -261,6 +276,7 @@ class AssetEditService:
                 asset,
                 derived_cache_dir=self._derived_cache_dir,
                 output_stem=output_stem,
+                cancel_requested=cancel_requested,
             )
             return AssetEditResult(
                 changed=changed,
@@ -268,6 +284,8 @@ class AssetEditService:
                 preview_attempted=True,
                 preview_rendered=rendered,
             )
+        except ProcessingCancelled:
+            raise
         except ProcessingError as exc:
             return AssetEditResult(
                 changed=changed,

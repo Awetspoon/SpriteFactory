@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import re
 from pathlib import Path
@@ -79,7 +80,7 @@ from image_engine_app.engine.process.edit_baseline import (
     CapturedControlSettings,
     capture_control_settings,
 )
-from image_engine_app.engine.process.heavy_queue import HeavyQueueEngine
+from image_engine_app.engine.process.heavy_queue import HeavyQueueEngine, HeavyQueueRunResult
 from image_engine_app.engine.process.heavy_runtime import execute_heavy_job
 
 
@@ -132,7 +133,6 @@ class ImageEngineUIController:
             import_cached_files=self._import_cached_web_files,
         )
         self._web_sources_scanner = WebSourcesScanner(
-            scan_webpage_images=self.scan_webpage_images,
             canonicalize_download_url=self._web_sources_downloader.canonicalize_download_url,
             resolve_web_item_name=self._web_sources_downloader.resolve_web_item_name,
             extract_archive_urls=self._web_sources_downloader.extract_archive_urls,
@@ -275,10 +275,15 @@ class ImageEngineUIController:
         asset: AssetRecord,
         *,
         output_stem: str = "final",
+        cancel_requested: Callable[[], bool] | None = None,
     ) -> AssetEditResult:
         """Explicitly rebuild Final from the asset's current EditState."""
 
-        return self._asset_edits.refresh_final(asset, output_stem=output_stem)
+        return self._asset_edits.refresh_final(
+            asset,
+            output_stem=output_stem,
+            cancel_requested=cancel_requested,
+        )
 
     def ensure_asset_final(self, asset: AssetRecord) -> AssetEditResult:
         """Create the initial Final preview when an asset first becomes active."""
@@ -739,28 +744,43 @@ class ImageEngineUIController:
         asset.edit_state.queued_heavy_jobs = engine.list_jobs()
         return queued
 
-    def apply_heavy_queue(self, asset: AssetRecord) -> list[HeavyJobSpec]:
+    def apply_heavy_queue(
+        self,
+        asset: AssetRecord,
+        *,
+        progress_callback: Callable[[HeavyJobSpec], None] | None = None,
+        cancel_requested: Callable[[], bool] | None = None,
+        output_stem: str = "final",
+    ) -> HeavyQueueRunResult:
         """Run queued heavy jobs and persist updated statuses back to the asset."""
 
         if not asset.edit_state.queued_heavy_jobs:
-            return []
+            return HeavyQueueRunResult(jobs=())
 
         engine = self._heavy_queue_factory()
         for job in asset.edit_state.queued_heavy_jobs:
             engine.enqueue_or_replace(job)
 
         derived_cache_dir = self.app_paths.cache if self.app_paths is not None else Path(".") / "_derived_cache"
-        completed = engine.run_all(
+        def on_progress(job: HeavyJobSpec) -> None:
+            if cancel_requested is not None and cancel_requested():
+                engine.cancel_job(job.id)
+            if progress_callback is not None:
+                progress_callback(job)
+
+        result = engine.run_all(
             progress_steps=4,
             step_delay_seconds=0.0,
+            progress_callback=on_progress,
             task_runner=lambda job: execute_heavy_job(
                 asset,
                 job,
                 derived_cache_dir=derived_cache_dir,
+                output_stem=output_stem,
             ),
         )
         asset.edit_state.queued_heavy_jobs = engine.list_jobs()
-        return completed
+        return result
 
     def predict_export(self, asset: AssetRecord) -> ExportPredictorResult:
         """Compute live export size prediction for the active asset."""

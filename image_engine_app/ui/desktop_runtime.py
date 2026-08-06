@@ -9,6 +9,7 @@ import sys
 from image_engine_app.app.bootstrap import ApplicationContext
 from image_engine_app.app.identity import APP_NAME
 from image_engine_app.app.paths import AppPaths
+from image_engine_app.app.persistence import consume_json_recovery_notices
 from image_engine_app.app.settings_store import load_user_settings, save_user_settings
 from image_engine_app.ui.common.shell_theme import build_app_stylesheet
 from image_engine_app.ui.common.shell_tokens import SHELL_GEOMETRY
@@ -119,14 +120,15 @@ def run_desktop_application(
     try:
         from PySide6.QtCore import QTimer
         from PySide6.QtGui import QIcon
-        from PySide6.QtWidgets import QApplication, QStyleFactory
+        from PySide6.QtWidgets import QApplication, QMessageBox, QStyleFactory
         from image_engine_app.ui.main_window.main_window import ImageEngineMainWindow
+        from image_engine_app.ui.main_window.workspace_recovery import WorkspaceRecoveryCoordinator
     except ImportError as exc:
         context.logger.error("PySide6 is required to launch the UI: %s", exc)
         print("PySide6 is not installed. Install it with: pip install PySide6", file=sys.stderr)
         return 1
 
-    _set_windows_app_user_model_id("Marcus.SpriteFactory.Windows.PythonV2", context.logger)
+    _set_windows_app_user_model_id("SpriteFactory.Windows.PythonV2", context.logger)
     app = QApplication([sys.argv[0], *qt_args])
     _apply_native_style(app, QStyleFactory)
     app.setStyleSheet(build_app_stylesheet())
@@ -155,8 +157,18 @@ def run_desktop_application(
     restore_window_settings(window, context.paths)
     window.set_session(context.startup_session)
     window.set_active_asset(None)
+    recovery = WorkspaceRecoveryCoordinator(
+        window=window,
+        session_store=context.session_store,
+        logger=context.logger,
+    )
+    if not smoke_test:
+        recovery.offer_recovery()
+    recovery.start()
 
     def on_about_to_quit() -> None:
+        window.shutdown_background_work(wait=False)
+        recovery.shutdown(clean_exit=window.clean_exit_confirmed())
         try:
             save_window_settings(window, context.paths)
         except Exception as exc:  # pragma: no cover - shutdown path
@@ -168,5 +180,19 @@ def run_desktop_application(
         QTimer.singleShot(1500, app.quit)
     else:
         window.showMaximized()
+        recovery_notices = consume_json_recovery_notices()
+        if recovery_notices:
+            recovered_names = ", ".join(
+                sorted({notice.source_path.name for notice in recovery_notices})
+            )
+            QTimer.singleShot(
+                0,
+                lambda: QMessageBox.warning(
+                    window,
+                    "Settings Recovered",
+                    "Sprite Factory found damaged settings data and safely loaded defaults. "
+                    f"Affected file(s): {recovered_names}. The damaged data was preserved when possible.",
+                ),
+            )
     context.logger.info("UI shell launched")
     return int(app.exec())

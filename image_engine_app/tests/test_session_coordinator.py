@@ -34,6 +34,7 @@ class _FakeWindow:
         self.status_messages: list[str] = []
         self.loaded_states: list[tuple[SessionState, list[AssetRecord]]] = []
         self.error_messages: list[tuple[str, str]] = []
+        self.warning_messages: list[tuple[str, str]] = []
 
     @property
     def workspace_assets(self) -> list[AssetRecord]:
@@ -49,6 +50,9 @@ class _FakeWindow:
 
     def _show_error(self, title: str, message: str) -> None:
         self.error_messages.append((title, message))
+
+    def _show_warning(self, title: str, message: str) -> None:
+        self.warning_messages.append((title, message))
 
 
 def _session(session_id: str = "session-test") -> SessionState:
@@ -159,6 +163,73 @@ class SessionCoordinatorTests(unittest.TestCase):
 
             self.assertEqual([], window.loaded_states)
             self.assertEqual("Open workspace canceled", window.status_messages[-1])
+
+    def test_partial_workspace_load_shows_one_clear_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = ensure_app_paths(base_dir=temp_dir)
+            store = SessionStore(paths)
+            saved = store.save_workspace(_session(), [_asset()])
+            window = _FakeWindow(session_store=store, session=None, assets=[])
+            coordinator = SessionCoordinator(window)
+
+            loaded = coordinator.load_workspace_from_file(saved.path, source_label="Workspace")
+
+            self.assertTrue(loaded)
+            self.assertEqual(1, len(window.loaded_states))
+            self.assertEqual(1, len(window.warning_messages))
+            self.assertIn("missing or unavailable", window.warning_messages[0][1])
+            self.assertIn("1 warning(s)", window.status_messages[-1])
+
+    def test_unchanged_saved_workspace_closes_without_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = ensure_app_paths(base_dir=temp_dir)
+            store = SessionStore(paths)
+            window = _FakeWindow(session_store=store, session=_session(), assets=[_asset()])
+            coordinator = SessionCoordinator(window)
+            coordinator.mark_workspace_clean()
+
+            with patch("image_engine_app.ui.main_window.session_coordinator.QMessageBox.question") as prompt:
+                confirmed = coordinator.confirm_application_close()
+
+            self.assertTrue(confirmed)
+            prompt.assert_not_called()
+
+    def test_control_change_after_clean_baseline_requires_close_decision(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = ensure_app_paths(base_dir=temp_dir)
+            store = SessionStore(paths)
+            asset = _asset()
+            window = _FakeWindow(session_store=store, session=_session(), assets=[asset])
+            coordinator = SessionCoordinator(window)
+            coordinator.mark_workspace_clean()
+            asset.edit_state.settings.detail.sharpen_amount = 0.4
+
+            with patch(
+                "image_engine_app.ui.main_window.session_coordinator.QMessageBox.question",
+                return_value=QMessageBox.StandardButton.Cancel,
+            ) as prompt:
+                confirmed = coordinator.confirm_application_close()
+
+            self.assertFalse(confirmed)
+            prompt.assert_called_once()
+
+    def test_recovered_autosave_remains_unsaved(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = ensure_app_paths(base_dir=temp_dir)
+            store = SessionStore(paths)
+            empty_session = SessionState(
+                session_id="session-empty",
+                opened_at=datetime.now(timezone.utc),
+            )
+            window = _FakeWindow(session_store=store, session=empty_session, assets=[])
+            coordinator = SessionCoordinator(window)
+            coordinator.mark_workspace_clean()
+            recovered = store.autosave_workspace(_session(), [_asset()])
+            loaded = store.load_workspace(recovered.path)
+
+            coordinator.apply_loaded_workspace(loaded, source_label="Recovered workspace")
+
+            self.assertTrue(coordinator.has_unsaved_changes())
 
 
 if __name__ == "__main__":

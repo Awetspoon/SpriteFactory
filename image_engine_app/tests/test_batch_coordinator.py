@@ -424,6 +424,65 @@ class BatchCoordinatorUiSafetyTests(unittest.TestCase):
         self.assertIn("Batch report UI update failed", "\n".join(logs.output))
 
 
+class BatchCoordinatorShutdownTests(unittest.TestCase):
+    class _Worker:
+        def __init__(self) -> None:
+            self.cancel_requested = False
+
+        def request_cancel(self) -> None:
+            self.cancel_requested = True
+
+    class _Thread:
+        def __init__(self, *, wait_result: bool) -> None:
+            self.wait_result = wait_result
+            self.wait_calls: list[int] = []
+
+        def isRunning(self) -> bool:  # noqa: N802 - Qt-compatible fake
+            return True
+
+        def wait(self, timeout_ms: int) -> bool:
+            self.wait_calls.append(int(timeout_ms))
+            return self.wait_result
+
+    class _Window:
+        def __init__(self, thread, worker) -> None:  # noqa: ANN001
+            self._batch_thread = thread
+            self._batch_worker = worker
+            self.batch_manager_dialog = SimpleNamespace()
+
+    def test_shutdown_requests_cancel_without_blocking(self) -> None:
+        worker = self._Worker()
+        thread = self._Thread(wait_result=True)
+        coordinator = BatchCoordinator(self._Window(thread, worker))
+
+        stopped = coordinator.shutdown(wait=False)
+
+        self.assertFalse(stopped)
+        self.assertTrue(worker.cancel_requested)
+        self.assertEqual([], thread.wait_calls)
+
+    def test_shutdown_waits_for_batch_thread(self) -> None:
+        worker = self._Worker()
+        thread = self._Thread(wait_result=True)
+        coordinator = BatchCoordinator(self._Window(thread, worker))
+
+        stopped = coordinator.shutdown(wait=True)
+
+        self.assertTrue(stopped)
+        self.assertTrue(worker.cancel_requested)
+        self.assertEqual([BatchCoordinator.SHUTDOWN_WAIT_MS], thread.wait_calls)
+
+    def test_shutdown_reports_a_thread_timeout(self) -> None:
+        worker = self._Worker()
+        thread = self._Thread(wait_result=False)
+        coordinator = BatchCoordinator(self._Window(thread, worker))
+
+        with self.assertLogs("image_engine_app.batch.coordinator", level="WARNING"):
+            stopped = coordinator.shutdown(wait=True)
+
+        self.assertFalse(stopped)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -28,8 +28,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from image_engine_app.engine.models import BackgroundRemovalMode, BatchEditSource
+from image_engine_app.engine.models import BatchEditSource
 from image_engine_app.ui.common.shell_tokens import SHELL_GEOMETRY
+from image_engine_app.ui.windows.batch_rules_panel import BatchRulesPanel
 from image_engine_app.ui.windows.batch_queue_state import (
     BatchQueueRowState,
     BatchQueueState,
@@ -76,9 +77,7 @@ class BatchManagerDialog(QDialog):
         self._current_item_label = QLabel("Current item: --", self)
         self._current_stage_label = QLabel("Stage: --", self)
         self._auto_export_check = QCheckBox("Save files after processing", self)
-        self._edit_source_combo = QComboBox(self)
-        self._background_combo = QComboBox(self)
-        self._batch_preset_combo = QComboBox(self)
+        self._rules_panel = BatchRulesPanel(self)
         self._export_name_combo = QComboBox(self)
         self._avoid_overwrite_check = QCheckBox("Keep existing files", self)
         self._preview_skip_check = QCheckBox("Fast run (skip extra planning)", self)
@@ -104,25 +103,15 @@ class BatchManagerDialog(QDialog):
     def current_options(self) -> BatchDialogOptions:
         """Return current run options from dialog controls."""
 
+        rules = self._rules_panel.selection()
         return BatchDialogOptions(
-            edit_source=BatchEditSource(str(self._edit_source_combo.currentData())),
+            edit_source=rules.edit_source,
             auto_export=self._auto_export_check.isChecked(),
             preview_skip_mode=self._preview_skip_check.isChecked(),
             export_name_template=str(self._export_name_combo.currentData() or "{stem}"),
             avoid_overwrite=self._avoid_overwrite_check.isChecked(),
-            selected_preset_name=(
-                str(self._batch_preset_combo.currentData()).strip()
-                if (
-                    self._edit_source_combo.currentData() == BatchEditSource.CHOSEN_PRESET.value
-                    and self._batch_preset_combo.currentData()
-                )
-                else None
-            ),
-            background_removal_override=(
-                str(self._background_combo.currentData()).strip()
-                if self._background_combo.currentData()
-                else None
-            ),
+            selected_preset_name=rules.selected_preset_name,
+            background_removal_override=rules.background_removal_override,
             export_directory=self.export_directory(),
             selected_asset_ids=tuple(self.selected_asset_ids()),
         )
@@ -143,33 +132,7 @@ class BatchManagerDialog(QDialog):
     def set_available_presets(self, preset_names: list[object]) -> None:
         """Set selectable preset list for optional batch-wide preset application."""
 
-        current = self._batch_preset_combo.currentData()
-        names: list[tuple[str, str, str]] = []
-        seen: set[str] = set()
-        for raw in preset_names:
-            name = str(getattr(raw, "name", raw) or "").strip()
-            if (not name) or (name in seen):
-                continue
-            seen.add(name)
-            label = str(getattr(raw, "label", name) or name).strip() or name
-            tooltip = str(getattr(raw, "scope_text", "") or "").strip()
-            names.append((name, label, tooltip))
-
-        self._batch_preset_combo.blockSignals(True)
-        self._batch_preset_combo.clear()
-        self._batch_preset_combo.addItem("Choose preset...", None)
-        for name, label, tooltip in names:
-            self._batch_preset_combo.addItem(label, name)
-            item_index = self._batch_preset_combo.count() - 1
-            if tooltip:
-                self._batch_preset_combo.setItemData(item_index, tooltip, Qt.ItemDataRole.ToolTipRole)
-
-        ordered_names = [name for name, _label, _tooltip in names]
-        if current in ordered_names:
-            self._batch_preset_combo.setCurrentIndex(ordered_names.index(current) + 1)
-        else:
-            self._batch_preset_combo.setCurrentIndex(0)
-        self._batch_preset_combo.blockSignals(False)
+        self._rules_panel.set_available_presets(preset_names)
         self._refresh_idle_controls()
 
     def selected_asset_ids(self) -> list[str]:
@@ -221,8 +184,6 @@ class BatchManagerDialog(QDialog):
         self._cancel_btn.setEnabled(self._is_running)
         self._auto_export_check.setEnabled(not self._is_running)
         self._preview_skip_check.setEnabled(not self._is_running)
-        self._edit_source_combo.setEnabled(not self._is_running)
-        self._background_combo.setEnabled(not self._is_running)
         self.queue_list.setEnabled(not self._is_running)
         self._refresh_idle_controls()
 
@@ -472,10 +433,6 @@ class BatchManagerDialog(QDialog):
         self._auto_export_check.hide()
         self._preview_skip_check.hide()
 
-        rules_header = QHBoxLayout()
-        rules_header.addWidget(QLabel("Preset/background rules for the selected batch.", self))
-        rules_header.addStretch(1)
-
         options_menu = QMenu(self._run_options_btn)
         self._auto_export_action = self._option_action(
             self._auto_export_check,
@@ -493,47 +450,6 @@ class BatchManagerDialog(QDialog):
         self._run_options_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self._run_options_btn.setMenu(options_menu)
         self._run_options_btn.setToolTip("Batch run options")
-        rules_header.addWidget(self._run_options_btn)
-
-        apply_row = QHBoxLayout()
-        apply_row.addWidget(QLabel("Edit source:", self))
-        self._edit_source_combo.addItem("Keep each asset's controls", BatchEditSource.KEEP_EACH.value)
-        self._edit_source_combo.addItem("Apply one preset", BatchEditSource.CHOSEN_PRESET.value)
-        self._edit_source_combo.addItem("Copy active asset controls", BatchEditSource.COPY_ACTIVE.value)
-        self._edit_source_combo.addItem("Smart match each asset", BatchEditSource.SMART_MATCH.value)
-        self._edit_source_combo.setToolTip("Choose exactly one source of control settings for this run.")
-        apply_row.addWidget(self._edit_source_combo, 1)
-        self._batch_preset_combo.clear()
-        self._batch_preset_combo.addItem("Choose preset...", None)
-        self._batch_preset_combo.setMinimumWidth(220)
-        self._batch_preset_combo.setToolTip("The chosen preset starts from each asset's own detected controls.")
-        apply_row.addWidget(self._batch_preset_combo, 1)
-        apply_row.addStretch(1)
-
-        cutout_row = QHBoxLayout()
-        cutout_row.addWidget(QLabel("Background override:", self))
-        self._background_combo.addItem("Keep each asset setting", None)
-        self._background_combo.addItem("Force white cutout", BackgroundRemovalMode.WHITE.value)
-        self._background_combo.addItem("Force black cutout", BackgroundRemovalMode.BLACK.value)
-        self._background_combo.addItem("Force cutout off", BackgroundRemovalMode.OFF.value)
-        self._background_combo.setToolTip(
-            "Optional batch-wide override for edge-connected white/black background removal."
-        )
-        cutout_row.addWidget(self._background_combo, 1)
-        cutout_row.addStretch(1)
-
-        rules_box = QGroupBox("Batch Rules", self)
-        rules_layout = QVBoxLayout(rules_box)
-        rules_layout.setContentsMargins(
-            SHELL_GEOMETRY.card_margin,
-            12,
-            SHELL_GEOMETRY.card_margin,
-            SHELL_GEOMETRY.card_margin,
-        )
-        rules_layout.setSpacing(SHELL_GEOMETRY.gap)
-        rules_layout.addLayout(rules_header)
-        rules_layout.addLayout(apply_row)
-        rules_layout.addLayout(cutout_row)
 
         naming_row = QHBoxLayout()
         naming_row.addWidget(QLabel("File naming:", self))
@@ -573,18 +489,18 @@ class BatchManagerDialog(QDialog):
         options_row = QGridLayout()
         options_row.setHorizontalSpacing(10)
         options_row.setVerticalSpacing(0)
-        options_row.addWidget(rules_box, 0, 0)
+        options_row.addWidget(self._rules_panel, 0, 0)
         options_row.addWidget(export_box, 0, 1)
         options_row.setColumnStretch(0, 3)
         options_row.setColumnStretch(1, 2)
         layout.addLayout(options_row)
 
         self._auto_export_check.toggled.connect(self._on_auto_export_toggled)
-        self._edit_source_combo.currentIndexChanged.connect(self._on_edit_source_changed)
-        self._batch_preset_combo.currentIndexChanged.connect(self._on_batch_preset_changed)
+        self._rules_panel.changed.connect(self._refresh_idle_controls)
 
         actions = QHBoxLayout()
         actions.addStretch(1)
+        actions.addWidget(self._run_options_btn)
         self._run_btn.setObjectName("shellPrimaryAction")
         self._run_btn.clicked.connect(self._emit_run_requested)
         actions.addWidget(self._run_btn)
@@ -600,12 +516,6 @@ class BatchManagerDialog(QDialog):
 
     def _on_auto_export_toggled(self, checked: bool) -> None:
         _ = checked
-        self._refresh_idle_controls()
-
-    def _on_edit_source_changed(self, _index: int) -> None:
-        self._refresh_idle_controls()
-
-    def _on_batch_preset_changed(self, _index: int) -> None:
         self._refresh_idle_controls()
 
     def _on_selection_changed(self) -> None:
@@ -671,11 +581,9 @@ class BatchManagerDialog(QDialog):
         has_selection = selected > 0
         has_failed = bool(self._queue_state.failed_asset_ids())
 
-        edit_source = str(self._edit_source_combo.currentData() or BatchEditSource.KEEP_EACH.value)
-        preset_selected = bool(self._batch_preset_combo.currentData())
-        preset_ready = edit_source != BatchEditSource.CHOSEN_PRESET.value or preset_selected
+        rules_ready = self._rules_panel.has_valid_selection()
 
-        self._run_btn.setEnabled(is_idle and has_selection and preset_ready)
+        self._run_btn.setEnabled(is_idle and has_selection and rules_ready)
         if self._select_all_action is not None:
             self._select_all_action.setEnabled(is_idle and has_rows)
         if self._select_failed_action is not None:
@@ -688,7 +596,7 @@ class BatchManagerDialog(QDialog):
             self._auto_export_action.setEnabled(is_idle and has_selection)
         if self._preview_skip_action is not None:
             self._preview_skip_action.setEnabled(is_idle and has_selection)
-        self._edit_source_combo.setEnabled(is_idle and has_selection)
+        self._rules_panel.set_controls_enabled(is_idle and has_selection)
 
         allow_export_controls = is_idle and self._auto_export_check.isChecked()
         self._export_name_combo.setEnabled(allow_export_controls)
@@ -696,15 +604,6 @@ class BatchManagerDialog(QDialog):
         self._export_dir_field.setEnabled(allow_export_controls)
         self._browse_export_dir_btn.setEnabled(allow_export_controls)
 
-        has_presets = self._batch_preset_combo.count() > 1
-        allow_preset_controls = (
-            is_idle
-            and has_selection
-            and has_presets
-            and edit_source == BatchEditSource.CHOSEN_PRESET.value
-        )
-        self._batch_preset_combo.setEnabled(allow_preset_controls)
-        self._background_combo.setEnabled(is_idle and has_selection)
 
     def _set_progress(self, percent: int, *, total: int | None = None, processed: int | None = None) -> None:
         clamped = max(0, min(100, int(percent)))

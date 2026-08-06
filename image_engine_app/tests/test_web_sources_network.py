@@ -35,14 +35,9 @@ class WebSourcesNetworkTests(unittest.TestCase):
             import_cached_files=lambda **_kwargs: ImportResult(),
         )
 
-    def _scanner(
-        self,
-        *,
-        scan_webpage_images=lambda *_args, **_kwargs: None,
-    ) -> WebSourcesScanner:
-        downloader = self._downloader(scan_webpage_images=scan_webpage_images)
+    def _scanner(self) -> WebSourcesScanner:
+        downloader = self._downloader()
         return WebSourcesScanner(
-            scan_webpage_images=scan_webpage_images,
             canonicalize_download_url=downloader.canonicalize_download_url,
             resolve_web_item_name=downloader.resolve_web_item_name,
             extract_archive_urls=downloader.extract_archive_urls,
@@ -57,14 +52,6 @@ class WebSourcesNetworkTests(unittest.TestCase):
         <a href="/sprites/gen-1">Duplicate</a>
         """
 
-        def opener(_request, **_kwargs):  # noqa: ANN001
-            return SimpleNamespace(
-                headers={"Content-Type": "text/html; charset=utf-8"},
-                read=lambda: html.encode("utf-8"),
-                __enter__=lambda self: self,
-                __exit__=lambda *_args: False,
-            )
-
         class _Response:
             headers = {"Content-Type": "text/html; charset=utf-8"}
 
@@ -74,8 +61,9 @@ class WebSourcesNetworkTests(unittest.TestCase):
             def __exit__(self, *_args):
                 return False
 
-            def read(self):
-                return html.encode("utf-8")
+            def read(self, size=-1):
+                payload = html.encode("utf-8")
+                return payload if size is None or size < 0 else payload[:size]
 
         service = self._scanner()
 
@@ -92,6 +80,38 @@ class WebSourcesNetworkTests(unittest.TestCase):
             ["https://example.com/sprites/gen-1", "https://example.com/sprites/gen-2"],
             [link.url for link in links],
         )
+
+    def test_page_scan_fetches_once_for_images_and_archives(self) -> None:
+        html = (
+            "<html><body><img src='/sprites/a.png'>"
+            "<a href='/downloads/sprites.zip'>Sprite archive</a></body></html>"
+        ).encode("utf-8")
+        calls = {"count": 0}
+
+        class _Response:
+            headers = {"Content-Type": "text/html; charset=utf-8"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, size=-1):
+                return html if size is None or size < 0 else html[:size]
+
+        def opener(*_args, **_kwargs):
+            calls["count"] += 1
+            return _Response()
+
+        results = self._scanner().scan_page(
+            "https://example.com/gallery",
+            allowed_exts={".png", ".zip"},
+            opener=opener,
+        )
+
+        self.assertEqual(1, calls["count"])
+        self.assertEqual({".png", ".zip"}, {item.ext for item in results.items})
 
     def test_scan_pages_merges_and_dedupes_results(self) -> None:
         service = self._scanner()

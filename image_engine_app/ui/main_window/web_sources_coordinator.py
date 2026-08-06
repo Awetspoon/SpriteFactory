@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QProgressDialog, QWidget
+from PySide6.QtCore import QObject, Qt
+from PySide6.QtWidgets import QProgressDialog, QWidget
 
 from image_engine_app.app.web_sources_models import (
     SmartOptions,
@@ -19,9 +20,10 @@ from image_engine_app.app.web_sources_models import (
     WebSourcesMutation,
     WebSourcesState,
 )
-from image_engine_app.engine.ingest.url_ingest import DownloadGuards
+from image_engine_app.engine.ingest.url_ingest import DownloadCancelledError, DownloadGuards
 from image_engine_app.engine.ingest.webpage_scan import WebpageScanCancelledError
 from image_engine_app.engine.models import AssetRecord
+from image_engine_app.ui.common.background_jobs import BackgroundJobRunner, BackgroundTask
 
 
 class _ProgressSession:
@@ -38,10 +40,12 @@ class _ProgressSession:
         maximum: int,
         cancel_label_text: str,
         cancel_status_text: str,
+        cancel_callback: Callable[[], None],
     ) -> None:
         self._panel = panel
         self._cancel_label_text = cancel_label_text
         self._cancel_status_text = cancel_status_text
+        self._cancel_callback = cancel_callback
         self._cancel_requested = False
         self._ignore_cancel_signal = False
 
@@ -54,7 +58,6 @@ class _ProgressSession:
         self.dialog.setAutoReset(False)
         self.dialog.canceled.connect(self._on_cancel_requested)
         self.dialog.show()
-        QApplication.processEvents()
 
     def _on_cancel_requested(self) -> None:
         if self._ignore_cancel_signal or self._cancel_requested:
@@ -62,11 +65,7 @@ class _ProgressSession:
         self._cancel_requested = True
         self.dialog.setLabelText(self._cancel_label_text)
         self._panel.set_status(self._cancel_status_text)
-        QApplication.processEvents()
-
-    def is_cancel_requested(self) -> bool:
-        QApplication.processEvents()
-        return self._cancel_requested
+        self._cancel_callback()
 
     def update(
         self,
@@ -82,7 +81,6 @@ class _ProgressSession:
         self.dialog.setValue(done)
         self.dialog.setLabelText(str(label_text))
         self._panel.set_status(str(status_text))
-        QApplication.processEvents()
 
     def close(self, *, complete: bool = False) -> None:
         self._ignore_cancel_signal = True
@@ -101,8 +99,18 @@ class _ProgressSession:
 class WebSourcesCoordinator:
     """Translate panel requests into application workflow calls."""
 
-    def __init__(self, window: Any) -> None:
+    JOB_ID = "web-sources-operation"
+
+    def __init__(self, window: Any, *, job_runner: object | None = None) -> None:
         self._window = window
+        parent = window if isinstance(window, QObject) else None
+        self._job_runner = job_runner or BackgroundJobRunner(parent=parent, max_threads=1)
+        self._job_runner.progress.connect(self._on_job_progress)
+        self._job_runner.succeeded.connect(self._on_job_succeeded)
+        self._job_runner.failed.connect(self._on_job_failed)
+        self._active_operation: str | None = None
+        self._active_context: object | None = None
+        self._progress: _ProgressSession | None = None
 
     def init_panel(self) -> None:
         controller = self._window.controller
@@ -168,6 +176,8 @@ class WebSourcesCoordinator:
         ):
             panel.set_status("Page scan cancelled before starting.")
             return
+        if self._reject_when_busy(panel):
+            return
 
         progress = _ProgressSession(
             window=self._window,
@@ -178,42 +188,20 @@ class WebSourcesCoordinator:
             maximum=max(1, len(plan.urls)),
             cancel_label_text="Cancelling page scan...",
             cancel_status_text="Cancelling page scan...",
+            cancel_callback=self._cancel_active_operation,
         )
-        outcome = None
-        try:
-            outcome = controller.run_web_sources_scan(
+        self._start_operation(
+            operation="scan",
+            context=plan,
+            progress=progress,
+            task=lambda report_progress, cancel_requested: controller.run_web_sources_scan(
                 plan,
-                progress_callback=lambda done, total, message: progress.update(
-                    done_count=done,
-                    total_count=total,
-                    label_text=str(message),
-                    status_text=str(message),
+                progress_callback=lambda done, total, message: report_progress(
+                    (done, total, message)
                 ),
-                cancel_requested=progress.is_cancel_requested,
-            )
-        except WebpageScanCancelledError:
-            panel.set_status("Page scan cancelled. Existing Found Files were kept.")
-            self._window._status("Web Sources scan cancelled")
-            return
-        except Exception as exc:
-            panel.set_status(f"Page scan failed: {controller.friendly_web_sources_error(exc)}")
-            return
-        finally:
-            progress.close(complete=outcome is not None)
-
-        panel.show_scan_outcome(outcome)
-        failed_count = len(outcome.latest.failed_pages)
-        status = (
-            f"Web Sources scan complete: {outcome.merge.added_count} new, "
-            f"{len(outcome.state.found_files)} total"
+                cancel_requested=cancel_requested,
+            ),
         )
-        if outcome.merge.duplicate_count:
-            status += f", {outcome.merge.duplicate_count} duplicate(s) ignored"
-        if failed_count:
-            status += f", {failed_count} page(s) failed"
-        if plan.was_capped:
-            status += f", first {plan.page_limit} pages scanned"
-        self._window._status(status)
 
     def on_discover_links_requested(self, payload: object) -> None:
         controller = self._window.controller
@@ -223,6 +211,8 @@ class WebSourcesCoordinator:
             return
         if not isinstance(payload, WebLinkDiscoveryRequest):
             panel.set_status("Choose a valid page before finding linked pages.")
+            return
+        if self._reject_when_busy(panel):
             return
 
         progress = _ProgressSession(
@@ -234,33 +224,17 @@ class WebSourcesCoordinator:
             maximum=0,
             cancel_label_text="Cancelling page discovery...",
             cancel_status_text="Cancelling page discovery...",
+            cancel_callback=self._cancel_active_operation,
         )
-        outcome = None
-        try:
-            outcome = controller.discover_web_sources_links(
+        self._start_operation(
+            operation="discover",
+            context=payload,
+            progress=progress,
+            task=lambda _report_progress, cancel_requested: controller.discover_web_sources_links(
                 payload,
-                cancel_requested=progress.is_cancel_requested,
-            )
-        except WebpageScanCancelledError:
-            panel.set_status("Linked-page discovery cancelled.")
-            self._window._status("Web Sources page discovery cancelled")
-            return
-        except Exception as exc:
-            panel.set_status(f"Could not find linked pages: {controller.friendly_web_sources_error(exc)}")
-            return
-        finally:
-            progress.close(complete=outcome is not None)
-
-        panel.set_state(outcome.state)
-        if outcome.links:
-            panel.set_status(
-                f"Found {len(outcome.links)} linked page(s). Select the pages you want, then scan them."
-            )
-        else:
-            panel.set_status(
-                "No linked pages were found. Try scanning this page directly or choose a broader index page."
-            )
-        self._window._status(f"Web Sources found {len(outcome.links)} linked page(s)")
+                cancel_requested=cancel_requested,
+            ),
+        )
 
     def on_download_requested(self, payload: object) -> None:
         controller = self._window.controller
@@ -270,6 +244,8 @@ class WebSourcesCoordinator:
             return
         if not isinstance(payload, WebDownloadRequest) or not payload.items:
             panel.set_status("Select at least one found file to download.")
+            return
+        if self._reject_when_busy(panel):
             return
 
         progress = _ProgressSession(
@@ -281,6 +257,7 @@ class WebSourcesCoordinator:
             maximum=max(1, len(payload.items)),
             cancel_label_text="Cancelling downloads...",
             cancel_status_text="Cancelling downloads...",
+            cancel_callback=self._cancel_active_operation,
         )
         progress.update(
             done_count=0,
@@ -289,25 +266,164 @@ class WebSourcesCoordinator:
             status_text="Preparing downloads...",
         )
 
-        report = None
-        try:
-            report = controller.download_web_sources(
+        self._start_operation(
+            operation="download",
+            context=payload,
+            progress=progress,
+            task=lambda report_progress, cancel_requested: controller.download_web_sources(
                 payload,
                 guards=DownloadGuards(max_bytes=25 * 1024 * 1024, max_pixels=64_000_000),
-                progress_callback=lambda done, total, message: progress.update(
-                    done_count=done,
-                    total_count=total,
-                    label_text=str(message),
-                    status_text=str(message),
+                progress_callback=lambda done, total, message: report_progress(
+                    (done, total, message)
                 ),
-                cancel_requested=progress.is_cancel_requested,
-            )
-        except Exception as exc:
-            panel.set_status(f"Download failed: {controller.friendly_web_sources_error(exc)}")
-            return
-        finally:
-            progress.close(complete=bool(report is not None and not getattr(report, "cancelled", False)))
+                cancel_requested=cancel_requested,
+            ),
+        )
 
+    def shutdown(self, *, wait: bool = False) -> None:
+        self._cancel_active_operation()
+        self._job_runner.shutdown(wait=wait)
+        self._close_progress(complete=False)
+
+    def _start_operation(
+        self,
+        *,
+        operation: str,
+        context: object,
+        progress: _ProgressSession | None,
+        task: BackgroundTask,
+    ) -> None:
+        self._active_operation = operation
+        self._active_context = context
+        self._progress = progress
+        try:
+            self._job_runner.start(self.JOB_ID, task)
+        except Exception as exc:
+            self._close_progress(complete=False)
+            self._active_operation = None
+            self._active_context = None
+            self._window.web_sources_panel.set_status(f"Web Sources could not start: {exc}")
+
+    def _reject_when_busy(self, panel: object) -> bool:
+        if not self._job_runner.is_running():
+            return False
+        panel.set_status("Finish or cancel the current Web Sources operation first.")
+        return True
+
+    def _cancel_active_operation(self) -> None:
+        self._job_runner.cancel(self.JOB_ID)
+
+    def _close_progress(self, *, complete: bool) -> None:
+        progress = self._progress
+        self._progress = None
+        if progress is not None:
+            progress.close(complete=complete)
+
+    def _on_job_progress(self, job_id: str, payload: object) -> None:
+        if job_id != self.JOB_ID or self._progress is None:
+            return
+        try:
+            done, total, message = payload
+        except (TypeError, ValueError):
+            return
+        self._progress.update(
+            done_count=int(done),
+            total_count=int(total),
+            label_text=str(message),
+            status_text=str(message),
+        )
+
+    def _on_job_succeeded(self, job_id: str, result: object) -> None:
+        if job_id != self.JOB_ID:
+            return
+        operation = self._active_operation
+        context = self._active_context
+        self._active_operation = None
+        self._active_context = None
+        was_cancelled = bool(getattr(result, "cancelled", False))
+        self._close_progress(complete=not was_cancelled)
+
+        if operation == "scan":
+            self._finish_scan(result, context)
+        elif operation == "discover":
+            self._finish_discovery(result)
+        elif operation == "download":
+            self._finish_download(result)
+        elif operation == "diagnose":
+            message = str(result)
+            self._window.web_sources_panel.set_status(message)
+            self._window._status(message)
+
+    def _on_job_failed(self, job_id: str, error: object) -> None:
+        if job_id != self.JOB_ID:
+            return
+        operation = self._active_operation
+        self._active_operation = None
+        self._active_context = None
+        self._close_progress(complete=False)
+
+        panel = self._window.web_sources_panel
+        if isinstance(error, (WebpageScanCancelledError, DownloadCancelledError)):
+            if operation == "scan":
+                panel.set_status("Page scan cancelled. Existing Found Files were kept.")
+                self._window._status("Web Sources scan cancelled")
+            elif operation == "discover":
+                panel.set_status("Linked-page discovery cancelled.")
+                self._window._status("Web Sources page discovery cancelled")
+            elif operation == "download":
+                panel.set_status("Web Sources download cancelled.")
+                self._window._status("Web Sources download cancelled")
+            else:
+                panel.set_status("Connection check cancelled.")
+                self._window._status("Web Sources connection check cancelled")
+            return
+
+        controller = self._window.controller
+        friendly = (
+            controller.friendly_web_sources_error(error)
+            if controller is not None
+            else str(error)
+        )
+        if operation == "scan":
+            panel.set_status(f"Page scan failed: {friendly}")
+        elif operation == "discover":
+            panel.set_status(f"Could not find linked pages: {friendly}")
+        elif operation == "download":
+            panel.set_status(f"Download failed: {friendly}")
+        else:
+            panel.set_status(f"Connection check failed: {friendly}")
+
+    def _finish_scan(self, outcome: object, plan: object) -> None:
+        panel = self._window.web_sources_panel
+        panel.show_scan_outcome(outcome)
+        failed_count = len(outcome.latest.failed_pages)
+        status = (
+            f"Web Sources scan complete: {outcome.merge.added_count} new, "
+            f"{len(outcome.state.found_files)} total"
+        )
+        if outcome.merge.duplicate_count:
+            status += f", {outcome.merge.duplicate_count} duplicate(s) ignored"
+        if failed_count:
+            status += f", {failed_count} page(s) failed"
+        if bool(getattr(plan, "was_capped", False)):
+            status += f", first {getattr(plan, 'page_limit', 0)} pages scanned"
+        self._window._status(status)
+
+    def _finish_discovery(self, outcome: object) -> None:
+        panel = self._window.web_sources_panel
+        panel.set_state(outcome.state)
+        if outcome.links:
+            panel.set_status(
+                f"Found {len(outcome.links)} linked page(s). Select the pages you want, then scan them."
+            )
+        else:
+            panel.set_status(
+                "No linked pages were found. Try scanning this page directly or choose a broader index page."
+            )
+        self._window._status(f"Web Sources found {len(outcome.links)} linked page(s)")
+
+    def _finish_download(self, report: object) -> None:
+        panel = self._window.web_sources_panel
         workspace_assets = [
             asset
             for asset in tuple(getattr(report, "assets", ()) or ())
@@ -322,7 +438,12 @@ class WebSourcesCoordinator:
                 self._window._status("Web Sources download completed, but workspace load failed")
                 return
 
-        message = controller.format_web_sources_download_status(report)
+        controller = self._window.controller
+        message = (
+            controller.format_web_sources_download_status(report)
+            if controller is not None
+            else "Web Sources download complete"
+        )
         panel.set_status(message)
         self._window._status(message)
 
@@ -335,12 +456,29 @@ class WebSourcesCoordinator:
         if not isinstance(payload, WebDiagnosticsRequest):
             panel.set_status("Choose a valid page URL before running a connection check.")
             return
-        try:
-            summary = controller.diagnose_web_source(payload)
-        except Exception as exc:
-            summary = f"Connection check failed: {controller.friendly_web_sources_error(exc)}"
-        panel.set_status(summary)
-        self._window._status(summary)
+        if self._reject_when_busy(panel):
+            return
+
+        panel.set_status("Checking website connection...")
+        self._start_operation(
+            operation="diagnose",
+            context=payload,
+            progress=None,
+            task=lambda _report_progress, cancel_requested: self._run_diagnostics(
+                controller,
+                payload,
+                cancel_requested,
+            ),
+        )
+
+    @staticmethod
+    def _run_diagnostics(controller: object, payload: object, cancel_requested: Callable[[], bool]) -> str:
+        if cancel_requested():
+            raise DownloadCancelledError("Connection check cancelled by user")
+        result = controller.diagnose_web_source(payload)
+        if cancel_requested():
+            raise DownloadCancelledError("Connection check cancelled by user")
+        return str(result)
 
     def _run_mutation(self, operation) -> None:  # noqa: ANN001
         controller = self._window.controller

@@ -17,7 +17,13 @@ from image_engine_app.engine.export.size_predictor import (
     ExportPredictorResult,
     predict_export_size,
 )
-from image_engine_app.engine.models import AssetFormat, ExportFormat, SettingsState
+from image_engine_app.engine.models import (
+    AssetFormat,
+    BackgroundRemovalMode,
+    ExportFormat,
+    SettingsState,
+    normalize_background_removal_mode,
+)
 from image_engine_app.engine.process.export_source import ExportSourceResolution, resolve_export_source
 from image_engine_app.engine.process.frame_pipeline import calculate_rendered_size
 
@@ -64,7 +70,7 @@ def predict_asset_export(
     source = resolve_export_source(asset)
     width, height = resolve_asset_export_dimensions(asset, source=source)
     settings = _asset_settings(asset)
-    has_alpha, is_animated, frame_count = _asset_capabilities(asset)
+    has_alpha, is_animated, frame_count = _asset_output_facts(asset, settings)
     return predict_export_size(
         ExportPredictorInput(
             width=width,
@@ -88,7 +94,7 @@ def build_asset_export_plan(
     settings = _asset_settings(asset)
     source = resolve_export_source(asset)
     width, height = resolve_asset_export_dimensions(asset, source=source)
-    has_alpha, is_animated, frame_count = _asset_capabilities(asset)
+    has_alpha, is_animated, frame_count = _asset_output_facts(asset, settings)
     resolved_format = resolve_export_format(
         settings.export,
         has_alpha=has_alpha,
@@ -213,11 +219,25 @@ def _asset_settings(asset: object) -> SettingsState:
     return settings if isinstance(settings, SettingsState) else SettingsState()
 
 
-def _asset_capabilities(asset: object) -> tuple[bool, bool, int]:
+def _asset_output_facts(asset: object, settings: SettingsState) -> tuple[bool, bool, int]:
+    """Return facts about the edited output rather than only the original source."""
+
     capabilities = getattr(asset, "capabilities", None)
-    has_alpha = bool(getattr(capabilities, "has_alpha", False))
-    is_animated = bool(getattr(capabilities, "is_animated", False))
-    return has_alpha, is_animated, (8 if is_animated else 1)
+    source_metadata = getattr(asset, "source_metadata", None)
+
+    source_has_alpha = bool(getattr(capabilities, "has_alpha", False))
+    background_mode = normalize_background_removal_mode(
+        settings.alpha.background_removal_mode,
+        remove_white_bg=bool(settings.alpha.remove_white_bg),
+    )
+    has_alpha = source_has_alpha or background_mode is not BackgroundRemovalMode.OFF
+
+    try:
+        frame_count = max(1, int(getattr(source_metadata, "frame_count", 1) or 1))
+    except (TypeError, ValueError, OverflowError):
+        frame_count = 1
+    is_animated = bool(getattr(capabilities, "is_animated", False)) or frame_count > 1
+    return has_alpha, is_animated, frame_count
 
 
 def _first_valid_dimensions(*values: object) -> tuple[int, int]:

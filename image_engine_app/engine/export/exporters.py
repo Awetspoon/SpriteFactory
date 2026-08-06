@@ -1,31 +1,22 @@
-"""Image export pipeline with real encoding and metadata fallback mode."""
+"""Image export pipeline that only reports success for real encoded output."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-import hashlib
-import json
+import os
 from pathlib import Path
-from typing import Callable
+from uuid import uuid4
 
 from image_engine_app.engine.export.format_resolver import resolve_export_format
 from image_engine_app.engine.models import ExportFormat, ExportSettings, GifSettings, SettingsState
 from image_engine_app.engine.process.animation import quantize_gif_frame, save_animated_gif
 from image_engine_app.engine.process.frame_pipeline import render_frame
-
-
-class ExporterFallbackError(Exception):
-    """Raised when metadata fallback export cannot handle a request."""
+from image_engine_app.engine.process.output_limits import validate_output_size
 
 
 @dataclass
 class ExportRequest:
-    """Export request for writing an image to disk.
-
-    source_path:
-        Optional local path to the image to export. If absent, the exporter falls
-        back to writing a metadata file so UI flows can still complete.
-    """
+    """Export request for writing a real image to disk."""
 
     output_path: str | Path
     width: int
@@ -49,17 +40,10 @@ class ExportResult:
     format: ExportFormat
     bytes_written: int
     message: str
-    is_stub: bool = False
-    fallback_kind: str | None = None
 
 
 def export_image(request: ExportRequest) -> ExportResult:
-    """Export an image.
-
-    - If request.source_path is available and Pillow can be imported, write a real file.
-    - If source pixels are unavailable but Pillow is installed, write a generated placeholder image.
-    - Otherwise, write a metadata fallback file to keep UX/tests stable.
-    """
+    """Export a real image, returning a failure when source pixels are unavailable."""
     fmt = _resolved_request_format(request)
     out_path = Path(request.output_path)
 
@@ -67,25 +51,34 @@ def export_image(request: ExportRequest) -> ExportResult:
 
     try:
         from PIL import Image  # type: ignore
-    except Exception:
-        return export_image_metadata_fallback(
-            request,
-            message_override="Pillow not installed; wrote fallback metadata export instead.",
+    except Exception as exc:
+        return ExportResult(
+            success=False,
+            output_path=out_path,
+            format=fmt,
+            bytes_written=0,
+            message=f"Export unavailable: Pillow could not be loaded ({exc})",
         )
 
     if src is None or not src.exists() or (not src.is_file()):
-        return export_generated_placeholder(
-            request,
-            fmt=fmt,
-            message_override="Source image unavailable; generated placeholder export instead.",
+        source_label = str(src) if src is not None else "no source path"
+        return ExportResult(
+            success=False,
+            output_path=out_path,
+            format=fmt,
+            bytes_written=0,
+            message=f"Export failed: source image unavailable ({source_label})",
         )
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-
-    target_w = max(1, int(request.width))
-    target_h = max(1, int(request.height))
+    temporary_path = _temporary_output_path(out_path)
 
     try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        target_w, target_h = validate_output_size(
+            int(request.width),
+            int(request.height),
+            operation="Export",
+        )
         with Image.open(src) as im:
             source_metadata = _metadata_save_kwargs(im, fmt, request.export_settings)
             im.load()
@@ -99,7 +92,7 @@ def export_image(request: ExportRequest) -> ExportResult:
                     frame_transform = lambda frame: render_frame(frame, processing_settings)
                 save_animated_gif(
                     im,
-                    out_path,
+                    temporary_path,
                     gif_settings=gif_settings,
                     frame_transform=frame_transform,
                     target_size=(None if request.processing_settings is not None else (target_w, target_h)),
@@ -107,7 +100,7 @@ def export_image(request: ExportRequest) -> ExportResult:
                     resize_resample=int(getattr(Image.Resampling, "NEAREST", Image.NEAREST)),
                     default_duration_ms=40,
                 )
-                bytes_written = int(out_path.stat().st_size) if out_path.exists() else 0
+                bytes_written = _commit_temporary_export(temporary_path, out_path)
                 return ExportResult(
                     success=True,
                     output_path=out_path,
@@ -118,8 +111,6 @@ def export_image(request: ExportRequest) -> ExportResult:
                         if request.processing_settings is not None
                         else "Exported animated GIF (frames preserved)"
                     ),
-                    is_stub=False,
-                    fallback_kind=None,
                 )
 
             im = _prepare_static_export_image(
@@ -145,17 +136,15 @@ def export_image(request: ExportRequest) -> ExportResult:
                     dither_strength=float(gif.dither_strength),
                 )
 
-            _save_image(im, out_path, fmt, save_kwargs)
+            _save_image(im, temporary_path, fmt, save_kwargs)
 
-        bytes_written = out_path.stat().st_size if out_path.exists() else 0
+        bytes_written = _commit_temporary_export(temporary_path, out_path)
         return ExportResult(
             success=True,
             output_path=out_path,
             format=fmt,
             bytes_written=int(bytes_written),
             message=f"Exported {fmt.value.upper()}",
-            is_stub=False,
-            fallback_kind=None,
         )
     except Exception as exc:
         return ExportResult(
@@ -164,178 +153,38 @@ def export_image(request: ExportRequest) -> ExportResult:
             format=fmt,
             bytes_written=0,
             message=f"Export failed: {exc}",
-            is_stub=False,
-            fallback_kind=None,
         )
-
-
-# ----------------------------
-# Metadata fallback path
-# ----------------------------
-
-def export_image_metadata_fallback(request: ExportRequest, message_override: str | None = None) -> ExportResult:
-    """Write a small JSON metadata file as a fallback export output."""
-    fmt = _resolved_request_format(request)
-
-    dispatch: dict[ExportFormat, Callable[[ExportRequest], ExportResult]] = {
-        ExportFormat.PNG: export_png_metadata_fallback,
-        ExportFormat.JPG: export_jpeg_metadata_fallback,
-        ExportFormat.WEBP: export_webp_metadata_fallback,
-        ExportFormat.GIF: export_gif_metadata_fallback,
-        ExportFormat.ICO: export_ico_metadata_fallback,
-        ExportFormat.TIFF: export_tiff_metadata_fallback,
-        ExportFormat.BMP: export_bmp_metadata_fallback,
-    }
-    try:
-        handler = dispatch[fmt]
-    except KeyError as exc:  # pragma: no cover
-        raise ExporterFallbackError(f"No fallback exporter for format {fmt.value}") from exc
-
-    res = handler(request)
-    if message_override:
-        return ExportResult(
-            success=res.success,
-            output_path=res.output_path,
-            format=res.format,
-            bytes_written=res.bytes_written,
-            message=message_override,
-            is_stub=True,
-            fallback_kind="metadata",
-        )
-    return res
-
-
-def export_generated_placeholder(
-    request: ExportRequest,
-    *,
-    fmt: ExportFormat | None = None,
-    message_override: str | None = None,
-) -> ExportResult:
-    """Write a real placeholder image file when source pixels are unavailable."""
-
-    try:
-        from PIL import Image  # type: ignore
-    except Exception:
-        return export_image_metadata_fallback(
-            request,
-            message_override=message_override or "Source image unavailable; wrote fallback metadata export instead.",
-        )
-
-    resolved_fmt = fmt or _resolved_request_format(request)
-    out_path = Path(request.output_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    size = (max(1, int(request.width)), max(1, int(request.height)))
-
-    try:
-        if resolved_fmt is ExportFormat.GIF and int(request.frame_count or 1) > 1:
-            gif = request.gif_settings or GifSettings()
-            frames = [
-                _build_placeholder_image(request, size=size, frame_variant=0),
-                _build_placeholder_image(request, size=size, frame_variant=1),
-            ]
-            save_kwargs = _build_save_kwargs(resolved_fmt, request.export_settings)
-            adaptive_palette = getattr(Image, "ADAPTIVE", 1)
-            palette_size = max(2, min(256, int(gif.palette_size or 256)))
-            first = frames[0].convert("P", palette=adaptive_palette, colors=palette_size)
-            rest = [frame.convert("P", palette=adaptive_palette, colors=palette_size) for frame in frames[1:]]
-            delay = max(20, int(gif.frame_delay_ms or 120))
-            gif_kwargs = {
-                "save_all": True,
-                "append_images": rest,
-                "duration": [delay for _ in frames],
-                "optimize": bool(gif.frame_optimize),
-            }
-            if bool(gif.loop):
-                gif_kwargs["loop"] = 0
-            first.save(
-                out_path,
-                format="GIF",
-                **gif_kwargs,
-            )
-        else:
-            image = _build_placeholder_image(request, size=size, frame_variant=0)
-            image = _normalize_image_for_format(image, resolved_fmt, prefer_alpha=request.has_alpha)
-            save_kwargs = _build_save_kwargs(resolved_fmt, request.export_settings)
-            if resolved_fmt in (ExportFormat.PNG, ExportFormat.JPG, ExportFormat.TIFF):
-                dpi = max(1, int(request.dpi or 72))
-                save_kwargs.setdefault("dpi", (int(dpi), int(dpi)))
-            _save_image(image, out_path, resolved_fmt, save_kwargs)
-    except Exception:
-        return export_image_metadata_fallback(
-            request,
-            message_override=message_override or "Placeholder export failed; wrote fallback metadata export instead.",
-        )
-
-    bytes_written = int(out_path.stat().st_size) if out_path.exists() else 0
-    return ExportResult(
-        success=True,
-        output_path=out_path,
-        format=resolved_fmt,
-        bytes_written=bytes_written,
-        message=message_override or f"Generated placeholder {resolved_fmt.value.upper()} export",
-        is_stub=True,
-        fallback_kind="placeholder",
-    )
-
-
-def export_png_metadata_fallback(request: ExportRequest) -> ExportResult:
-    return _write_metadata_fallback_file(request, ExportFormat.PNG)
-
-
-def export_jpeg_metadata_fallback(request: ExportRequest) -> ExportResult:
-    return _write_metadata_fallback_file(request, ExportFormat.JPG)
-
-
-def export_webp_metadata_fallback(request: ExportRequest) -> ExportResult:
-    return _write_metadata_fallback_file(request, ExportFormat.WEBP)
-
-
-def export_gif_metadata_fallback(request: ExportRequest) -> ExportResult:
-    return _write_metadata_fallback_file(request, ExportFormat.GIF)
-
-
-def export_ico_metadata_fallback(request: ExportRequest) -> ExportResult:
-    return _write_metadata_fallback_file(request, ExportFormat.ICO)
-
-
-def export_tiff_metadata_fallback(request: ExportRequest) -> ExportResult:
-    return _write_metadata_fallback_file(request, ExportFormat.TIFF)
-
-
-def export_bmp_metadata_fallback(request: ExportRequest) -> ExportResult:
-    return _write_metadata_fallback_file(request, ExportFormat.BMP)
-
-
-def _write_metadata_fallback_file(request: ExportRequest, fmt: ExportFormat) -> ExportResult:
-    output_path = Path(request.output_path)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "metadata_fallback_export": True,
-        "format": fmt.value,
-        "width": int(request.width),
-        "height": int(request.height),
-        "asset_id": request.asset_id,
-        "frame_count": int(request.frame_count),
-        "has_alpha": bool(request.has_alpha),
-        "quality": int(request.export_settings.quality),
-        "compression_level": int(request.export_settings.compression_level),
-    }
-    raw = json.dumps(payload, indent=2).encode("utf-8")
-    output_path.write_bytes(raw)
-    return ExportResult(
-        success=True,
-        output_path=output_path,
-        format=fmt,
-        bytes_written=len(raw),
-        message=f"Metadata fallback export wrote metadata ({fmt.value})",
-        is_stub=True,
-        fallback_kind="metadata",
-    )
+    finally:
+        _remove_temporary_export(temporary_path)
 
 
 # ----------------------------
 # Helpers
 # ----------------------------
+
+def _temporary_output_path(output_path: Path) -> Path:
+    suffix = output_path.suffix
+    return output_path.with_name(f".{output_path.stem}.{uuid4().hex}.tmp{suffix}")
+
+
+def _commit_temporary_export(temporary_path: Path, output_path: Path) -> int:
+    """Atomically replace the destination only after a complete non-empty encode."""
+
+    bytes_written = int(temporary_path.stat().st_size)
+    if bytes_written <= 0:
+        raise OSError("encoder produced an empty output file")
+    with temporary_path.open("ab") as handle:
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary_path, output_path)
+    return bytes_written
+
+
+def _remove_temporary_export(temporary_path: Path) -> None:
+    try:
+        temporary_path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 def _build_save_kwargs(fmt: ExportFormat, settings: ExportSettings) -> dict:
     kwargs: dict = {}
@@ -388,62 +237,6 @@ def _map_resample(settings: ExportSettings, fallback):
     return fallback
 
 
-def _build_placeholder_image(
-    request: ExportRequest,
-    *,
-    size: tuple[int, int],
-    frame_variant: int,
-):
-    from PIL import Image, ImageDraw  # type: ignore
-
-    width, height = size
-    supports_alpha = request.has_alpha and _format_supports_alpha(_resolved_request_format(request))
-    accent = _placeholder_accent(request.asset_id, variant=frame_variant)
-
-    if supports_alpha:
-        base_color = (0, 0, 0, 0)
-        panel_fill = (accent[0], accent[1], accent[2], 88)
-    else:
-        base_color = (244, 247, 248, 255)
-        panel_fill = (233, 240, 242, 255)
-
-    image = Image.new("RGBA", size, base_color)
-    draw = ImageDraw.Draw(image, "RGBA")
-
-    inset = max(2, min(width, height) // 12)
-    right = max(inset + 1, width - inset - 1)
-    bottom = max(inset + 1, height - inset - 1)
-    border_width = max(1, min(width, height) // 28)
-
-    draw.rectangle(
-        (inset, inset, right, bottom),
-        fill=panel_fill,
-        outline=(accent[0], accent[1], accent[2], 220),
-        width=border_width,
-    )
-
-    inner_margin = max(border_width + 2, inset + (min(width, height) // 10))
-    stripe_top = max(inner_margin, min(height - inner_margin, inner_margin + ((frame_variant * height) // 10)))
-    stripe_bottom = min(bottom - border_width, stripe_top + max(2, height // 10))
-    draw.rectangle(
-        (inner_margin, stripe_top, right - inner_margin, stripe_bottom),
-        fill=(accent[0], accent[1], accent[2], 135 if supports_alpha else 165),
-    )
-
-    draw.line(
-        (inner_margin, bottom - inner_margin, right - inner_margin, inner_margin),
-        fill=(accent[0], accent[1], accent[2], 200),
-        width=border_width,
-    )
-    draw.line(
-        (inner_margin, inner_margin, right - inner_margin, bottom - inner_margin),
-        fill=(accent[0], accent[1], accent[2], 120),
-        width=max(1, border_width // 2),
-    )
-
-    return image
-
-
 def _prepare_static_export_image(
     im,
     *,
@@ -471,16 +264,6 @@ def _prepare_static_export_image(
             resample=_map_resample(request.export_settings, fallback=Image.Resampling.LANCZOS),
         )
     return normalized
-
-
-def _placeholder_accent(asset_id: str | None, *, variant: int) -> tuple[int, int, int]:
-    seed = f"{asset_id or 'asset'}:{variant}".encode("utf-8")
-    digest = hashlib.sha1(seed).digest()
-    return (
-        70 + (digest[0] % 120),
-        100 + (digest[1] % 100),
-        120 + (digest[2] % 90),
-    )
 
 
 def _normalize_image_for_format(im, fmt: ExportFormat, *, prefer_alpha: bool):

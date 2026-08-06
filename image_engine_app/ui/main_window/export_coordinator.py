@@ -45,13 +45,6 @@ class ExportCoordinator:
             self._window._status(f"{message}{target}")
             return
 
-        fallback_kind = getattr(result, "fallback_kind", None)
-        if fallback_kind == "metadata":
-            kind = "fallback metadata"
-        elif fallback_kind == "placeholder":
-            kind = "placeholder image"
-        else:
-            kind = "real file"
         msg = getattr(result, "message", "Export complete")
 
         moved_next = False
@@ -59,7 +52,7 @@ class ExportCoordinator:
             moved_next = self.activate_next_asset() is not None
 
         status = (
-            f"Exported ({kind}): {result.output_path.name} ({result.bytes_written} bytes) - {msg}"
+            f"Exported: {result.output_path.name} ({result.bytes_written} bytes) - {msg}"
             f" | folder: {result.output_path.parent}"
         )
         if moved_next:

@@ -193,6 +193,15 @@ class BatchRunnerTests(unittest.TestCase):
         )
 
         with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            pixel_source = root / "enemy_sprite.png"
+            photo_source = root / "portrait.jpg"
+            _write_source_fixture(pixel_source, fmt=AssetFormat.PNG, with_alpha=True)
+            _write_source_fixture(photo_source, fmt=AssetFormat.JPG)
+            pixel_asset.source_uri = str(pixel_source)
+            pixel_asset.cache_path = str(pixel_source)
+            photo_asset.source_uri = str(photo_source)
+            photo_asset.cache_path = str(photo_source)
             config.export_dir = temp_dir
             runner = BatchRunner(config)
             report = runner.run(
@@ -220,13 +229,13 @@ class BatchRunnerTests(unittest.TestCase):
             self.assertEqual(pixel_asset.edit_state.queued_heavy_jobs[0].status, HeavyJobStatus.DONE)
             self.assertEqual(report.items[0].heavy_jobs[0].status, HeavyJobStatus.DONE)
 
-            # Auto export wrote placeholder files for both items.
-            exports = sorted(Path(temp_dir).iterdir())
-            self.assertEqual(len(exports), 2)
+            # Auto export wrote real files for both items.
+            exports = sorted(path for path in Path(temp_dir).rglob("*") if path.is_file())
+            self.assertGreaterEqual(len(exports), 4)
             self.assertTrue(report.items[0].export_result is not None)
             self.assertTrue(report.items[1].export_result is not None)
-            self.assertTrue(report.items[0].export_result.is_stub)
-            self.assertTrue(report.items[1].export_result.is_stub)
+            self.assertTrue(Path(report.items[0].export_result.output_path).exists())
+            self.assertTrue(Path(report.items[1].export_result.output_path).exists())
             self.assertEqual(report.items[0].queue_item.status, QueueItemStatus.DONE)
             self.assertEqual(report.items[1].queue_item.status, QueueItemStatus.DONE)
             self.assertEqual(report.items[0].queue_item.progress, 1.0)
@@ -416,6 +425,41 @@ class BatchRunnerTests(unittest.TestCase):
         self.assertIs(report.items[0].export_result, failed_result)
         self.assertIn("disk unavailable", report.items[0].error or "")
 
+    def test_heavy_failure_stops_item_before_export(self) -> None:
+        asset = _make_asset(
+            asset_id="asset-heavy-failure",
+            name="broken-heavy.png",
+            fmt=AssetFormat.PNG,
+            dims=(32, 32),
+            has_alpha=True,
+        )
+        asset.edit_state.queued_heavy_jobs = [
+            HeavyJobSpec(id="job-heavy-failure", tool=HeavyTool.AI_DEBLUR, params={"strength": 0.5})
+        ]
+        runner = BatchRunner(
+            BatchRunnerConfig(
+                preview_skip_mode=True,
+                auto_export=True,
+                export_dir="C:/exports",
+                heavy_progress_steps=1,
+            )
+        )
+
+        with (
+            patch(
+                "image_engine_app.engine.batch.batch_runner.execute_heavy_job",
+                side_effect=RuntimeError("enhancement engine unavailable"),
+            ),
+            patch("image_engine_app.engine.batch.batch_runner.export_asset_to_file") as export_mock,
+        ):
+            report = runner.run([BatchWorkItem(asset=asset, queue_item=_make_queue(asset, 16))])
+
+        self.assertEqual(0, report.processed_count)
+        self.assertEqual(1, report.failed_count)
+        self.assertEqual(HeavyJobStatus.ERROR, asset.edit_state.queued_heavy_jobs[0].status)
+        self.assertIn("enhancement engine unavailable", report.items[0].error or "")
+        export_mock.assert_not_called()
+
 
     def test_auto_export_collision_appends_suffix(self) -> None:
         asset = _make_asset(
@@ -435,6 +479,12 @@ class BatchRunnerTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp_dir:
             config.export_dir = temp_dir
+            source_dir = Path(temp_dir) / "sources"
+            source_dir.mkdir()
+            source = source_dir / "enemy_sprite_source.png"
+            _write_source_fixture(source, fmt=AssetFormat.PNG, with_alpha=True)
+            asset.source_uri = str(source)
+            asset.cache_path = str(source)
             # Pre-create a file at the expected first output path to force a collision.
             existing = Path(temp_dir) / "001_enemy_sprite.png"
             existing.write_text("existing", encoding="utf-8")
@@ -544,7 +594,6 @@ class BatchRunnerTests(unittest.TestCase):
             self.assertEqual(report.processed_count, 1)
             self.assertEqual(report.failed_count, 0)
             self.assertTrue(report.items[0].export_result is not None)
-            self.assertFalse(report.items[0].export_result.is_stub)
 
             out_path = Path(report.items[0].export_result.output_path)
             with Image.open(out_path) as im:
@@ -738,7 +787,6 @@ class BatchRunnerTests(unittest.TestCase):
                 with self.subTest(asset_id=item.asset_id):
                     self.assertIsNotNone(item.export_result)
                     self.assertTrue(item.export_result.success)
-                    self.assertFalse(item.export_result.is_stub)
                     out_path = Path(item.export_result.output_path)
                     self.assertTrue(out_path.exists())
                     with Image.open(out_path) as exported:

@@ -7,6 +7,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from image_engine_app.engine.models import EditMode, EditState, SettingsState
+from image_engine_app.engine.process.output_limits import (
+    MAX_DPI,
+    MAX_OUTPUT_DIMENSION,
+    MAX_RESIZE_PERCENT,
+)
 
 
 MODE_ORDER = {
@@ -49,10 +54,10 @@ DEFAULT_SETTING_BOUNDS: dict[str, NumericBounds] = {
         safe_min=25.0,
         default=100.0,
         safe_max=400.0,
-        maximum=1600.0,
+        maximum=MAX_RESIZE_PERCENT,
         mode_limits={
-            EditMode.ADVANCED: (10.0, 800.0),
-            EditMode.EXPERT: (1.0, 1600.0),
+            EditMode.ADVANCED: (1.0, MAX_RESIZE_PERCENT),
+            EditMode.EXPERT: (1.0, MAX_RESIZE_PERCENT),
         },
     ),
     "pixel.width": NumericBounds(
@@ -60,11 +65,11 @@ DEFAULT_SETTING_BOUNDS: dict[str, NumericBounds] = {
         safe_min=16,
         default=256,
         safe_max=4096,
-        maximum=16384,
+        maximum=MAX_OUTPUT_DIMENSION,
         integer=True,
         mode_limits={
-            EditMode.ADVANCED: (1, 8192),
-            EditMode.EXPERT: (1, 16384),
+            EditMode.ADVANCED: (1, MAX_OUTPUT_DIMENSION),
+            EditMode.EXPERT: (1, MAX_OUTPUT_DIMENSION),
         },
     ),
     "pixel.height": NumericBounds(
@@ -72,11 +77,11 @@ DEFAULT_SETTING_BOUNDS: dict[str, NumericBounds] = {
         safe_min=16,
         default=256,
         safe_max=4096,
-        maximum=16384,
+        maximum=MAX_OUTPUT_DIMENSION,
         integer=True,
         mode_limits={
-            EditMode.ADVANCED: (1, 8192),
-            EditMode.EXPERT: (1, 16384),
+            EditMode.ADVANCED: (1, MAX_OUTPUT_DIMENSION),
+            EditMode.EXPERT: (1, MAX_OUTPUT_DIMENSION),
         },
     ),
     "pixel.dpi": NumericBounds(
@@ -84,11 +89,11 @@ DEFAULT_SETTING_BOUNDS: dict[str, NumericBounds] = {
         safe_min=72,
         default=72,
         safe_max=300,
-        maximum=1200,
+        maximum=MAX_DPI,
         integer=True,
         mode_limits={
-            EditMode.ADVANCED: (36, 600),
-            EditMode.EXPERT: (1, 1200),
+            EditMode.ADVANCED: (1, MAX_DPI),
+            EditMode.EXPERT: (1, MAX_DPI),
         },
     ),
     "color.brightness": NumericBounds(
@@ -280,6 +285,22 @@ def clamp_settings_for_mode(
             continue
         _set_path(clamped, path, bounds.clamp(current_value, mode=mode))
     return clamped
+
+
+def clamp_setting_value(
+    group_name: str,
+    field_name: str,
+    value: Any,
+    *,
+    mode: EditMode,
+    bounds_map: dict[str, NumericBounds] | None = None,
+) -> Any:
+    """Clamp one edited value through the same policy used for complete settings."""
+
+    if value is None and field_name in {"width", "height"}:
+        return None
+    bounds = (bounds_map or DEFAULT_SETTING_BOUNDS).get(f"{group_name}.{field_name}")
+    return bounds.clamp(value, mode=mode) if bounds is not None else value
 
 
 def clamp_edit_state_for_mode(

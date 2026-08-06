@@ -4,13 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from image_engine_app.engine.analyze.gif_scan import (
-    GifScanInput,
-    estimate_gif_palette_stress_for_source,
-)
-from image_engine_app.engine.analyze.quality_scan import QualityScanInput, scan_quality
-from image_engine_app.engine.analyze.recommend import RecommendationInput, build_recommendations
-from image_engine_app.engine.classify.classifier import classify_asset
+from image_engine_app.engine.analyze.asset_profile import profile_asset_source
 from image_engine_app.engine.models import AssetFormat, AssetRecord, SettingsState, SourceImageMetadata
 
 
@@ -43,74 +37,7 @@ class AssetProfileService:
 
     def analyze_asset_profile(self, asset: AssetRecord) -> None:
         """Classify the source and build advice without mutating its controls."""
-
-        classification = classify_asset(asset)
-        merged_tags: list[str] = []
-        for tag in [*classification.tags, *asset.classification_tags]:
-            normalized = str(tag).strip()
-            if normalized and normalized not in merged_tags:
-                merged_tags.append(normalized)
-        asset.classification_tags = merged_tags
-
-        quality_input = self.build_quality_input_for_asset(asset)
-        analysis = scan_quality(quality_input)
-        if asset.format is AssetFormat.GIF and asset.capabilities.is_animated:
-            analysis.gif_palette_stress = estimate_gif_palette_stress_for_source(
-                source_path=asset.cache_path or asset.source_uri or asset.derived_final_path,
-                fallback_scan=GifScanInput(
-                    frame_count=8,
-                    palette_size=asset.edit_state.settings.gif.palette_size,
-                    duplicate_frame_ratio=0.1,
-                    motion_change_ratio=0.5,
-                ),
-            )
-        asset.analysis = analysis
-        asset.recommendations = build_recommendations(
-            RecommendationInput(
-                file_format=asset.format,
-                classification_tags=asset.classification_tags,
-                analysis=asset.analysis,
-                has_alpha=asset.capabilities.has_alpha,
-                is_animated=asset.capabilities.is_animated,
-            )
-        )
-
-    @staticmethod
-    def build_quality_input_for_asset(asset: AssetRecord) -> QualityScanInput:
-        width, height = asset.dimensions_current or asset.dimensions_original or (0, 0)
-        tags = set(asset.classification_tags)
-        edge_density = 0.55
-        high_freq = 0.55
-        noise_variance = 0.2
-        blockiness = 0.1 if asset.format in {AssetFormat.JPG, AssetFormat.WEBP} else 0.03
-        continuity = 0.75
-        banding = 0.05
-
-        if "pixel_art" in tags or "sprite_sheet" in tags:
-            edge_density = 0.8
-            high_freq = 0.7
-            noise_variance = 0.08
-            blockiness = 0.02
-            continuity = 0.9
-        elif "photo" in tags:
-            edge_density = 0.45
-            high_freq = 0.4
-            noise_variance = 0.35 if asset.format is AssetFormat.JPG else 0.25
-            blockiness = 0.3 if asset.format is AssetFormat.JPG else blockiness
-            continuity = 0.6
-
-        return QualityScanInput(
-            width=max(1, width),
-            height=max(1, height),
-            file_format=asset.format,
-            classification_tags=list(asset.classification_tags),
-            edge_density=edge_density,
-            high_frequency_ratio=high_freq,
-            noise_variance=noise_variance,
-            blockiness=blockiness,
-            edge_continuity=continuity,
-            banding_likelihood=banding,
-        )
+        profile_asset_source(asset)
 
     @staticmethod
     def probe_image_metadata(asset: AssetRecord) -> None:

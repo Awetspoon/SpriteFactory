@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
+import time
 import unittest
 from unittest.mock import patch
 
@@ -19,6 +21,42 @@ from image_engine_app.engine.ingest.import_result import (  # noqa: E402
 )
 from image_engine_app.engine.models import AssetRecord, SourceType  # noqa: E402
 from image_engine_app.ui.main_window.local_import_coordinator import LocalImportCoordinator  # noqa: E402
+
+
+class _FakeSignal:
+    def __init__(self) -> None:
+        self._callbacks: list = []
+
+    def connect(self, callback) -> None:  # noqa: ANN001
+        self._callbacks.append(callback)
+
+    def emit(self, *args) -> None:  # noqa: ANN002
+        for callback in tuple(self._callbacks):
+            callback(*args)
+
+
+class _ImmediateJobRunner:
+    def __init__(self) -> None:
+        self.succeeded = _FakeSignal()
+        self.failed = _FakeSignal()
+        self._running = False
+
+    def start(self, job_id: str, task) -> None:  # noqa: ANN001
+        self._running = True
+        try:
+            result = task(lambda _payload: None, lambda: False)
+        except Exception as exc:
+            self._running = False
+            self.failed.emit(job_id, exc)
+            return
+        self._running = False
+        self.succeeded.emit(job_id, result)
+
+    def is_running(self, _job_id: str | None = None) -> bool:
+        return self._running
+
+    def shutdown(self, *, wait: bool = False) -> None:
+        _ = wait
 
 
 class _FakeExportBar:
@@ -93,7 +131,7 @@ class LocalImportCoordinatorTests(unittest.TestCase):
         summary.add_issue(ImportIssueKind.UNSUPPORTED, "C:/images/not-image.txt")
         controller = _FakeController(summary)
         window = _FakeWindow(controller=controller)
-        coordinator = LocalImportCoordinator(window)
+        coordinator = LocalImportCoordinator(window, job_runner=_ImmediateJobRunner())
 
         with patch(
             "image_engine_app.ui.main_window.local_import_coordinator.QFileDialog.getOpenFileNames",
@@ -117,7 +155,7 @@ class LocalImportCoordinatorTests(unittest.TestCase):
         summary = _result(_asset("asset-a"))
         controller = _FakeController(summary)
         window = _FakeWindow(controller=controller)
-        coordinator = LocalImportCoordinator(window)
+        coordinator = LocalImportCoordinator(window, job_runner=_ImmediateJobRunner())
 
         with patch(
             "image_engine_app.ui.main_window.local_import_coordinator.QFileDialog.getOpenFileNames",
@@ -137,7 +175,7 @@ class LocalImportCoordinatorTests(unittest.TestCase):
         summary.add_issue(ImportIssueKind.FAILED, "broken.zip", "Bad ZIP file")
         controller = _FakeController(summary)
         window = _FakeWindow(controller=controller)
-        coordinator = LocalImportCoordinator(window)
+        coordinator = LocalImportCoordinator(window, job_runner=_ImmediateJobRunner())
 
         with patch(
             "image_engine_app.ui.main_window.local_import_coordinator.QFileDialog.getOpenFileNames",
@@ -153,9 +191,46 @@ class LocalImportCoordinatorTests(unittest.TestCase):
 
     def test_import_without_controller_shows_status(self) -> None:
         window = _FakeWindow(controller=None)
-        coordinator = LocalImportCoordinator(window)
+        coordinator = LocalImportCoordinator(window, job_runner=_ImmediateJobRunner())
         coordinator.import_folder()
         self.assertEqual("Import unavailable: controller not configured", window.status_messages[-1])
+
+    def test_slow_import_does_not_block_the_caller(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from image_engine_app.ui.common.background_jobs import BackgroundJobRunner
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication.instance() or QApplication([])
+        summary = _result(_asset("asset-slow"))
+        controller = _FakeController(summary)
+        original_import = controller.import_local_sources
+
+        def slow_import(sources: list[str], **kwargs: object) -> ImportResult:
+            time.sleep(0.15)
+            return original_import(sources, **kwargs)
+
+        controller.import_local_sources = slow_import  # type: ignore[method-assign]
+        window = _FakeWindow(controller=controller)
+        runner = BackgroundJobRunner(max_threads=1)
+        coordinator = LocalImportCoordinator(window, job_runner=runner)
+
+        started = time.monotonic()
+        coordinator._import_sources(
+            ["C:/images/asset-slow.png"],
+            recursive=False,
+            preserve_structure=False,
+            source_label="Added files",
+        )
+        elapsed = time.monotonic() - started
+
+        self.assertLess(elapsed, 0.1)
+        deadline = time.monotonic() + 3.0
+        while not window.registered_assets and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        self.assertEqual(1, len(window.registered_assets))
+        coordinator.shutdown(wait=True)
 
 
 if __name__ == "__main__":

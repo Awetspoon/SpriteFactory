@@ -42,7 +42,7 @@ class PresetStore:
 
     def load_user_presets(self) -> PresetStoreLoadResult:
         path = presets_file_path(self.paths)
-        payload = load_json_file(path, default=None)
+        payload = load_json_file(path, default=None, recover_corrupt=True)
         if not isinstance(payload, dict):
             return PresetStoreLoadResult(presets=[], path=path)
 

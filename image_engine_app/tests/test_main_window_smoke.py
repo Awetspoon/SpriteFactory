@@ -8,19 +8,22 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 try:
+    from PySide6.QtGui import QCloseEvent
     from PySide6.QtWidgets import QApplication, QSplitter, QTextBrowser, QToolButton, QWidget
 except Exception:  # pragma: no cover - optional dependency in some environments
     QApplication = None  # type: ignore[assignment]
+    QCloseEvent = None  # type: ignore[assignment]
     QSplitter = None  # type: ignore[assignment]
     QTextBrowser = None  # type: ignore[assignment]
     QToolButton = None  # type: ignore[assignment]
     QWidget = None  # type: ignore[assignment]
 
 from image_engine_app.app.paths import ensure_app_paths  # noqa: E402
-from image_engine_app.app.settings_store import save_path_preferences  # noqa: E402
+from image_engine_app.app.settings_store import SessionStore, save_path_preferences  # noqa: E402
 from image_engine_app.app.ui_controller import ImageEngineUIController  # noqa: E402
 from image_engine_app.engine.models import AssetFormat, AssetRecord, SessionState  # noqa: E402
 from image_engine_app.engine.process.edit_baseline import capture_detected_settings  # noqa: E402
@@ -222,6 +225,51 @@ class MainWindowSmokeTests(unittest.TestCase):
 
         if owns_app and app is not None:
             app.quit()
+
+    def test_close_event_keeps_window_open_when_user_cancels(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication.instance() or QApplication([])
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = ensure_app_paths(base_dir=temp_dir)
+            window = ImageEngineMainWindow(
+                controller=ImageEngineUIController(app_paths=paths),
+                session_store=SessionStore(paths),
+            )
+            event = QCloseEvent()
+
+            with patch.object(
+                window._session_coordinator,
+                "confirm_application_close",
+                return_value=False,
+            ), patch.object(window, "shutdown_background_work") as shutdown:
+                window.closeEvent(event)
+
+            self.assertFalse(event.isAccepted())
+            self.assertFalse(window.clean_exit_confirmed())
+            shutdown.assert_not_called()
+            window.session_store = None
+            window.close()
+            app.processEvents()
+
+    def test_close_event_waits_for_batch_shutdown(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication.instance() or QApplication([])
+        window = ImageEngineMainWindow(controller=ImageEngineUIController())
+        event = QCloseEvent()
+
+        with patch.object(window, "shutdown_background_work", return_value=False) as shutdown, patch.object(
+            window,
+            "_show_warning",
+        ) as warning:
+            window.closeEvent(event)
+
+        self.assertFalse(event.isAccepted())
+        self.assertFalse(window.clean_exit_confirmed())
+        shutdown.assert_called_once_with(wait=True)
+        warning.assert_called_once()
+        window.close()
+        app.processEvents()
 
 if __name__ == "__main__":
     unittest.main()

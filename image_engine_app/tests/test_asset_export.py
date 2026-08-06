@@ -22,6 +22,7 @@ from image_engine_app.engine.models import (
     ExportFormat,
     ExportProfile,
     ExportSettings,
+    SourceImageMetadata,
     SourceType,
 )
 
@@ -144,6 +145,49 @@ class AssetExportPlanTests(unittest.TestCase):
             self.assertEqual(ExportFormat.PNG, outcome.result.format)
             with Image.open(outcome.result.output_path) as exported:
                 self.assertEqual((40, 32), exported.size)
+
+    def test_background_removal_makes_opaque_source_export_with_alpha(self) -> None:
+        try:
+            from PIL import Image
+        except Exception:
+            self.skipTest("Pillow required for transparency export test")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "opaque.png"
+            image = Image.new("RGB", (8, 8), (255, 255, 255))
+            image.putpixel((4, 4), (40, 100, 220))
+            image.save(source, format="PNG")
+
+            asset = _asset(source, has_alpha=False)
+            asset.edit_state.settings.export.export_profile = ExportProfile.APP_ASSET
+            asset.edit_state.settings.export.format = ExportFormat.AUTO
+            asset.edit_state.settings.alpha.background_removal_mode = "white"
+
+            outcome = export_asset(asset, AssetExportOptions(export_dir=root / "exports"))
+
+            self.assertTrue(outcome.result.success)
+            self.assertTrue(outcome.plan.request.has_alpha)
+            self.assertEqual(ExportFormat.PNG, outcome.plan.resolved_format)
+            with Image.open(outcome.result.output_path) as exported:
+                rgba = exported.convert("RGBA")
+                self.assertEqual(0, rgba.getpixel((0, 0))[3])
+                self.assertGreater(rgba.getpixel((4, 4))[3], 0)
+
+    def test_export_plan_uses_measured_animation_frame_count(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "animation.gif"
+            source.write_bytes(b"planning-only")
+            asset = _asset(source)
+            asset.format = AssetFormat.GIF
+            asset.capabilities.is_animated = True
+            asset.source_metadata = SourceImageMetadata(frame_count=37)
+            asset.edit_state.settings.export.format = ExportFormat.GIF
+
+            plan = build_asset_export_plan(asset, AssetExportOptions(export_dir=root / "exports"))
+
+            self.assertEqual(37, plan.request.frame_count)
 
 
 if __name__ == "__main__":

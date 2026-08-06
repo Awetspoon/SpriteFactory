@@ -7,7 +7,12 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from image_engine_app.app.settings_store import load_path_preferences, save_path_preferences
+from image_engine_app.app.settings_store import (
+    WorkspaceLoadResult,
+    load_path_preferences,
+    save_path_preferences,
+)
+from image_engine_app.app.services.workspace_change_tracker import WorkspaceChangeTracker
 from image_engine_app.engine.models import SessionState
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox
@@ -18,6 +23,35 @@ class SessionCoordinator:
 
     def __init__(self, window: Any) -> None:
         self._window = window
+        self._change_tracker = WorkspaceChangeTracker()
+
+    def mark_workspace_clean(self) -> None:
+        """Remember the exact state represented by the latest save or load."""
+
+        self._change_tracker.mark_clean(
+            self._window.ui_state.session,
+            self._window.workspace_assets,
+        )
+
+    def has_unsaved_changes(self) -> bool:
+        """Return whether persisted workspace data differs from its clean baseline."""
+
+        try:
+            return self._change_tracker.has_changes(
+                self._window.ui_state.session,
+                self._window.workspace_assets,
+            )
+        except Exception:
+            # If state cannot be serialized, closing without a prompt is unsafe.
+            return self._has_workspace_content()
+
+    def confirm_application_close(self) -> bool:
+        """Ask how to handle unsaved work before the application closes."""
+
+        return self._confirm_workspace_replacement(
+            title="Close Sprite Factory",
+            prompt="Save your workspace before closing Sprite Factory?",
+        )
 
     def new_workspace(self) -> bool:
         """Start an empty workspace without silently discarding current work."""
@@ -30,6 +64,8 @@ class SessionCoordinator:
             return False
 
         self._window.load_workspace_state(self._create_empty_session(), [])
+        self.mark_workspace_clean()
+        self._clear_recovery_snapshot()
         self._window._status("New workspace created")
         return True
 
@@ -67,6 +103,8 @@ class SessionCoordinator:
                 self._window.workspace_assets,
             )
             self._remember_workspace_directory(result.path.parent)
+            self.mark_workspace_clean()
+            self._clear_recovery_snapshot()
             self._window._status(f"Workspace saved: {result.path.name} | folder: {result.path.parent}")
             return True
         except Exception as exc:
@@ -113,12 +151,34 @@ class SessionCoordinator:
             self._window._show_error(f"{source_label} Load Failed", str(exc))
             return False
 
-        self._window.load_workspace_state(loaded.session, loaded.assets)
-        self._window._status(f"{source_label} loaded: {loaded.path.name} ({len(loaded.assets)} asset(s))")
+        self.apply_loaded_workspace(loaded, source_label=source_label)
+        if not loaded.autosave:
+            self._clear_recovery_snapshot()
         return True
 
+    def apply_loaded_workspace(
+        self,
+        loaded: WorkspaceLoadResult,
+        *,
+        source_label: str,
+    ) -> None:
+        """Apply one validated load result and report any partial recovery."""
+
+        self._window.load_workspace_state(loaded.session, loaded.assets)
+        if not loaded.autosave:
+            self.mark_workspace_clean()
+        status = f"{source_label} loaded: {loaded.path.name} ({len(loaded.assets)} asset(s))"
+        if loaded.warnings:
+            status += f" | {len(loaded.warnings)} warning(s)"
+            self._window._show_warning(
+                f"{source_label} Loaded with Warnings",
+                "The workspace opened, but some content needs attention:\n\n"
+                + "\n".join(f"- {message}" for message in loaded.warnings),
+            )
+        self._window._status(status)
+
     def _confirm_workspace_replacement(self, *, title: str, prompt: str) -> bool:
-        if not self._has_workspace_content():
+        if not self.has_unsaved_changes():
             return True
 
         answer = QMessageBox.question(
@@ -180,6 +240,14 @@ class SessionCoordinator:
             return
         try:
             save_path_preferences(self._window.session_store.paths, last_session_dir=str(path))
+        except Exception:
+            return
+
+    def _clear_recovery_snapshot(self) -> None:
+        if self._window.session_store is None:
+            return
+        try:
+            self._window.session_store.clear_autosaves()
         except Exception:
             return
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 import threading
 import time
@@ -12,6 +12,37 @@ from image_engine_app.engine.models import HeavyJobSpec, HeavyJobStatus, HeavyTo
 
 
 ProgressCallback = Callable[[HeavyJobSpec], None]
+
+
+@dataclass(frozen=True)
+class HeavyQueueRunResult:
+    """Final state of one queue run, separated by outcome."""
+
+    jobs: tuple[HeavyJobSpec, ...]
+
+    @property
+    def completed(self) -> tuple[HeavyJobSpec, ...]:
+        return tuple(job for job in self.jobs if job.status is HeavyJobStatus.DONE)
+
+    @property
+    def failed(self) -> tuple[HeavyJobSpec, ...]:
+        return tuple(job for job in self.jobs if job.status is HeavyJobStatus.ERROR)
+
+    @property
+    def cancelled(self) -> tuple[HeavyJobSpec, ...]:
+        return tuple(job for job in self.jobs if job.status is HeavyJobStatus.CANCELLED)
+
+    @property
+    def succeeded(self) -> bool:
+        return not self.failed and not self.cancelled
+
+    @property
+    def failure_message(self) -> str:
+        details = [
+            f"{job.tool.value}: {job.error_message or 'unknown processing error'}"
+            for job in self.failed
+        ]
+        return "; ".join(details)
 
 
 class HeavyQueueEngine:
@@ -103,13 +134,12 @@ class HeavyQueueEngine:
         step_delay_seconds: float = 0.01,
         progress_callback: ProgressCallback | None = None,
         task_runner: Callable[[HeavyJobSpec], None] | None = None,
-    ) -> list[HeavyJobSpec]:
-        """Run all queued jobs sequentially with simulated progress."""
+    ) -> HeavyQueueRunResult:
+        """Run all queued jobs and return explicit completed/failed/cancelled groups."""
 
         if progress_steps <= 0:
             raise ValueError("progress_steps must be >= 1")
 
-        completed_ids: list[str] = []
         while True:
             job_id = self._next_queued_job_id()
             if job_id is None:
@@ -121,9 +151,7 @@ class HeavyQueueEngine:
                 progress_callback=progress_callback,
                 task_runner=task_runner,
             )
-            completed_ids.append(job_id)
-
-        return [job for job in (self.get_job(job_id) for job_id in completed_ids) if job is not None]
+        return HeavyQueueRunResult(jobs=tuple(self.list_jobs()))
 
     def _next_queued_job_id(self) -> str | None:
         with self._lock:
@@ -190,7 +218,7 @@ class HeavyQueueEngine:
                     job.progress = 1.0
                 job.ended_at = self._now()
                 self._emit(job, progress_callback)
-        except Exception as exc:  # pragma: no cover - kept for engine behavior completeness
+        except Exception as exc:
             with self._lock:
                 job = self._job_ref(job_id)
                 if job is None:

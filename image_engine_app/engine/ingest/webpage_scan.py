@@ -29,10 +29,15 @@ BROWSER_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 )
+MAX_HTML_BYTES = 8 * 1024 * 1024
 
 
 class WebpageScanCancelledError(Exception):
     """Raised when webpage scanning is cancelled by the caller/UI."""
+
+
+class WebpageResponseTooLargeError(ValueError):
+    """Raised when a page exceeds the bounded HTML scan response."""
 
 
 def _is_cancel_requested(cancel_requested: Callable[[], bool] | None) -> bool:
@@ -515,6 +520,7 @@ def fetch_html(
     timeout: float = 10.0,
     opener: Callable[..., object] | None = None,
     cancel_requested: Callable[[], bool] | None = None,
+    max_bytes: int = MAX_HTML_BYTES,
 ) -> str:
     """Fetch webpage HTML for scanning."""
 
@@ -544,7 +550,24 @@ def fetch_html(
                     if all(marker not in lowered_type for marker in ("html", "xml", "text/plain")):
                         raise ValueError(f"Expected HTML response, got {content_type!r}")
 
-                raw = response.read()
+                response_limit = max(1, int(max_bytes))
+                content_length = None
+                if response_headers is not None and hasattr(response_headers, "get"):
+                    content_length = response_headers.get("Content-Length")
+                try:
+                    declared_length = int(content_length) if content_length is not None else None
+                except (TypeError, ValueError, OverflowError):
+                    declared_length = None
+                if declared_length is not None and declared_length > response_limit:
+                    raise WebpageResponseTooLargeError(
+                        f"Webpage response exceeds the {response_limit:,} byte scan limit."
+                    )
+
+                raw = response.read(response_limit + 1)
+                if len(raw) > response_limit:
+                    raise WebpageResponseTooLargeError(
+                        f"Webpage response exceeds the {response_limit:,} byte scan limit."
+                    )
                 if _is_cancel_requested(cancel_requested):
                     raise WebpageScanCancelledError("Scan cancelled")
                 return _decode_html_payload(raw, content_type=content_type)
@@ -774,4 +797,3 @@ def scan_webpages_depth(
             )
         )
     return results
-

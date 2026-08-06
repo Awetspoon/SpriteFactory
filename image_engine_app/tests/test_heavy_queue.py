@@ -42,7 +42,7 @@ class HeavyQueueTests(unittest.TestCase):
         engine.enqueue_or_replace(HeavyJobSpec(id="job-2", tool=HeavyTool.AI_DEBLUR, params={"strength": 0.6}))
 
         self.assertTrue(engine.cancel_job("job-1"))
-        completed = engine.run_all(progress_steps=3, step_delay_seconds=0.0)
+        result = engine.run_all(progress_steps=3, step_delay_seconds=0.0)
 
         job1 = engine.get_job("job-1")
         job2 = engine.get_job("job-2")
@@ -50,7 +50,8 @@ class HeavyQueueTests(unittest.TestCase):
         self.assertIsNotNone(job2)
         self.assertEqual(job1.status, HeavyJobStatus.CANCELLED)
         self.assertEqual(job2.status, HeavyJobStatus.DONE)
-        self.assertEqual([job.id for job in completed], ["job-2"])
+        self.assertEqual([job.id for job in result.completed], ["job-2"])
+        self.assertEqual([job.id for job in result.cancelled], ["job-1"])
 
     def test_cancel_running_job_via_progress_callback(self) -> None:
         engine = HeavyQueueEngine(sleep_func=lambda _: None)
@@ -89,6 +90,23 @@ class HeavyQueueTests(unittest.TestCase):
         self.assertGreaterEqual(len(seen_progress), 2)
         self.assertEqual(seen_progress[-1], 1.0)
         self.assertEqual(seen_progress, sorted(seen_progress))
+
+    def test_task_failure_is_separate_from_completed_jobs(self) -> None:
+        engine = HeavyQueueEngine(sleep_func=lambda _: None)
+        engine.enqueue_or_replace(HeavyJobSpec(id="job-fail", tool=HeavyTool.AI_DEBLUR))
+
+        def fail_task(_job: HeavyJobSpec) -> None:
+            raise RuntimeError("renderer unavailable")
+
+        result = engine.run_all(
+            progress_steps=1,
+            step_delay_seconds=0.0,
+            task_runner=fail_task,
+        )
+
+        self.assertEqual(result.completed, ())
+        self.assertEqual([job.id for job in result.failed], ["job-fail"])
+        self.assertIn("renderer unavailable", result.failure_message)
 
 
 if __name__ == "__main__":

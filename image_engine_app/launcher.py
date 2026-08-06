@@ -71,17 +71,6 @@ def _migrate_legacy_repo_runtime_dir(destination_dir: Path) -> None:
         return
 
 
-def _clear_legacy_autosaves(runtime_dir: Path) -> None:
-    sessions_dir = runtime_dir / "sessions"
-    if not sessions_dir.exists():
-        return
-    for path in sessions_dir.glob("autosave_*.json"):
-        try:
-            path.unlink()
-        except OSError:
-            continue
-
-
 def _migrate_runtime_layout(runtime_dir: Path) -> None:
     stamp_path = runtime_dir / ".runtime_layout_version"
     current_version = stamp_path.read_text(encoding="utf-8").strip() if stamp_path.exists() else ""
@@ -127,7 +116,6 @@ def main(argv: list[str] | None = None) -> int:
     _migrate_legacy_repo_runtime_dir(runtime_dir)
     runtime_dir.mkdir(parents=True, exist_ok=True)
     _migrate_runtime_layout(runtime_dir)
-    _clear_legacy_autosaves(runtime_dir)
 
     if inject_override:
         args = ["--app-data-dir", str(runtime_dir), *args]

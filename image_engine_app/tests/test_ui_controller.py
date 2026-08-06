@@ -872,16 +872,17 @@ class UIControllerTests(unittest.TestCase):
         self.assertEqual(asset.edit_state.settings.color.brightness, 0.0)
         self.assertEqual(asset.edit_state.settings.export.format, ExportFormat.WEBP)
 
-    def test_apply_heavy_queue_runs_queued_jobs(self) -> None:
+    def test_apply_heavy_queue_reports_missing_source_failure(self) -> None:
         controller = ImageEngineUIController()
         asset = _asset(mode=EditMode.ADVANCED)
         controller.apply_named_preset(asset, "Pixel Clean Upscale")
 
-        completed = controller.apply_heavy_queue(asset)
+        result = controller.apply_heavy_queue(asset)
 
-        self.assertEqual(len(completed), 1)
-        self.assertEqual(completed[0].status, HeavyJobStatus.DONE)
-        self.assertEqual(asset.edit_state.queued_heavy_jobs[0].status, HeavyJobStatus.DONE)
+        self.assertEqual(result.completed, ())
+        self.assertEqual(len(result.failed), 1)
+        self.assertIn("source image is unavailable", result.failure_message)
+        self.assertEqual(asset.edit_state.queued_heavy_jobs[0].status, HeavyJobStatus.ERROR)
 
     @unittest.skipUnless(_pillow_available(), "Pillow required for heavy queue render test.")
     def test_apply_heavy_queue_writes_real_derived_output(self) -> None:
@@ -906,19 +907,26 @@ class UIControllerTests(unittest.TestCase):
                 HeavyJobSpec(id="job-heavy-render", tool=HeavyTool.AI_UPSCALE, params={"factor": 2.0})
             ]
 
-            completed = controller.apply_heavy_queue(asset)
+            result = controller.apply_heavy_queue(asset)
 
-            self.assertEqual(len(completed), 1)
+            self.assertEqual(len(result.completed), 1)
+            self.assertEqual(result.failed, ())
             self.assertEqual(asset.edit_state.queued_heavy_jobs[0].status, HeavyJobStatus.DONE)
             self.assertTrue(isinstance(asset.derived_final_path, str) and Path(asset.derived_final_path).exists())
             self.assertGreaterEqual(asset.dimensions_final[0], 20)
             self.assertGreaterEqual(asset.dimensions_final[1], 16)
 
     def test_predict_and_export_active_asset(self) -> None:
+        from PIL import Image
+
         with tempfile.TemporaryDirectory() as temp_dir:
             paths = ensure_app_paths(base_dir=temp_dir)
             controller = ImageEngineUIController(app_paths=paths)
             asset = _asset(mode=EditMode.ADVANCED)
+            source = Path(temp_dir) / "sprite.png"
+            Image.new("RGBA", (64, 64), (40, 120, 210, 255)).save(source, format="PNG")
+            asset.source_uri = str(source)
+            asset.cache_path = str(source)
             controller.apply_named_preset(asset, "Web Quick Export")
 
             prediction = controller.predict_export(asset)
@@ -930,14 +938,18 @@ class UIControllerTests(unittest.TestCase):
             self.assertTrue(export_result.success)
             self.assertTrue(export_result.output_path.exists())
             self.assertEqual(export_result.output_path.parent, paths.exports)
-            self.assertTrue(export_result.is_stub)
-            self.assertEqual("placeholder", export_result.fallback_kind)
 
     def test_export_active_asset_accepts_custom_export_dir(self) -> None:
+        from PIL import Image
+
         with tempfile.TemporaryDirectory() as temp_dir:
             paths = ensure_app_paths(base_dir=temp_dir)
             controller = ImageEngineUIController(app_paths=paths)
             asset = _asset(mode=EditMode.ADVANCED)
+            source = Path(temp_dir) / "sprite.png"
+            Image.new("RGBA", (64, 64), (40, 120, 210, 255)).save(source, format="PNG")
+            asset.source_uri = str(source)
+            asset.cache_path = str(source)
             custom_dir = Path(temp_dir) / "manual-export"
 
             export_result = controller.export_active_asset(asset, export_dir=custom_dir)
@@ -977,7 +989,6 @@ class UIControllerTests(unittest.TestCase):
             export_result = controller.export_active_asset(asset)
 
             self.assertTrue(export_result.success)
-            self.assertFalse(export_result.is_stub)
             with Image.open(export_result.output_path) as im:
                 rgba = im.convert("RGBA")
                 self.assertEqual(0, rgba.getpixel((0, 0))[3])
@@ -1092,7 +1103,6 @@ class UIControllerTests(unittest.TestCase):
             export_result = controller.export_active_asset(asset)
 
             self.assertTrue(export_result.success)
-            self.assertFalse(export_result.is_stub)
             self.assertTrue(export_result.output_path.exists())
 
     def test_run_batch_via_controller(self) -> None:
@@ -1113,6 +1123,19 @@ class UIControllerTests(unittest.TestCase):
             a2.dimensions_original = (800, 600)
             a2.dimensions_current = (800, 600)
             a2.dimensions_final = (800, 600)
+
+            from PIL import Image
+
+            source_dir = Path(temp_dir) / "sources"
+            source_dir.mkdir()
+            source_a = source_dir / "enemy_sprite.png"
+            source_b = source_dir / "photo.jpg"
+            Image.new("RGBA", (64, 64), (40, 120, 210, 255)).save(source_a, format="PNG")
+            Image.new("RGB", (80, 60), (120, 90, 70)).save(source_b, format="JPEG")
+            a1.source_uri = str(source_a)
+            a1.cache_path = str(source_a)
+            a2.source_uri = str(source_b)
+            a2.cache_path = str(source_b)
 
             events: list[object] = []
             report = controller.run_batch(

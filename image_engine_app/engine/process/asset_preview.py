@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from image_engine_app.engine.models import AssetFormat, SettingsState
+from image_engine_app.engine.process.cancellation import CancelRequested, raise_if_cancelled
 from image_engine_app.engine.process.errors import ProcessingError, ProcessingUnavailable
 from image_engine_app.engine.process.source_renderer import render_source_preview
 
@@ -23,9 +24,11 @@ def render_asset_preview(
     *,
     derived_cache_dir: str | Path | None,
     output_stem: str = "final",
+    cancel_requested: CancelRequested | None = None,
 ) -> bool:
     """Render the asset's current edit settings into its derived Final preview."""
 
+    raise_if_cancelled(cancel_requested)
     if derived_cache_dir is None:
         return False
     source = _resolve_local_source(asset)
@@ -39,7 +42,12 @@ def render_asset_preview(
     try:
         derived_dir = Path(derived_cache_dir) / "derived" / str(getattr(asset, "id", "asset"))
         output = derived_dir / f"{_safe_output_stem(output_stem)}{preview_extension_for_asset(asset)}"
-        result = render_source_preview(source_path=source, output_path=output, settings=settings)
+        result = render_source_preview(
+            source_path=source,
+            output_path=output,
+            settings=settings,
+            cancel_requested=cancel_requested,
+        )
         setattr(asset, "derived_final_path", str(result.output_path))
         setattr(asset, "dimensions_final", result.logical_size)
         return True

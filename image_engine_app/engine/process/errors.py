@@ -7,3 +7,7 @@ class ProcessingUnavailable(RuntimeError):
 
 class ProcessingError(RuntimeError):
     """Raised when image processing cannot produce a valid result."""
+
+
+class ProcessingCancelled(ProcessingError):
+    """Raised when cooperative cancellation stops image processing."""

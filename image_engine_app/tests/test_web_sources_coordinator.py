@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -39,6 +40,45 @@ class _FakeSignal:
 
     def disconnect(self, callback) -> None:  # noqa: ANN001
         self._callbacks = [entry for entry in self._callbacks if entry is not callback]
+
+    def emit(self, *args) -> None:  # noqa: ANN002
+        for callback in tuple(self._callbacks):
+            callback(*args)
+
+
+class _ImmediateJobRunner:
+    def __init__(self) -> None:
+        self.progress = _FakeSignal()
+        self.succeeded = _FakeSignal()
+        self.failed = _FakeSignal()
+        self._running = False
+        self._cancelled = False
+
+    def start(self, job_id: str, task) -> None:  # noqa: ANN001
+        self._running = True
+        self._cancelled = False
+        try:
+            result = task(
+                lambda payload: self.progress.emit(job_id, payload),
+                lambda: self._cancelled,
+            )
+        except Exception as exc:
+            self._running = False
+            self.failed.emit(job_id, exc)
+            return
+        self._running = False
+        self.succeeded.emit(job_id, result)
+
+    def cancel(self, _job_id: str) -> bool:
+        self._cancelled = True
+        return self._running
+
+    def is_running(self, _job_id: str | None = None) -> bool:
+        return self._running
+
+    def shutdown(self, *, wait: bool = False) -> None:
+        _ = wait
+        self._cancelled = True
 
 
 class _FakeProgressDialog:
@@ -82,12 +122,6 @@ class _FakeProgressDialog:
         return
 
     def deleteLater(self) -> None:
-        return
-
-
-class _FakeApp:
-    @staticmethod
-    def processEvents() -> None:
         return
 
 
@@ -228,8 +262,12 @@ class WebSourcesCoordinatorTests(unittest.TestCase):
     def _progress_patches(self):  # noqa: ANN201
         return (
             patch.object(coordinator_module, "QProgressDialog", _FakeProgressDialog),
-            patch.object(coordinator_module, "QApplication", _FakeApp),
+            nullcontext(),
         )
+
+    @staticmethod
+    def _coordinator(window: _FakeWindow) -> WebSourcesCoordinator:
+        return WebSourcesCoordinator(window, job_runner=_ImmediateJobRunner())
 
     @staticmethod
     def _scan_request(*urls: str) -> WebScanRequest:
@@ -241,7 +279,7 @@ class WebSourcesCoordinatorTests(unittest.TestCase):
 
     def test_init_and_saved_page_mutations_render_workflow_state(self) -> None:
         window = _FakeWindow()
-        coordinator = WebSourcesCoordinator(window)
+        coordinator = self._coordinator(window)
         coordinator.init_panel()
         coordinator.on_save_pages_requested(
             WebSavePagesRequest(
@@ -255,7 +293,7 @@ class WebSourcesCoordinatorTests(unittest.TestCase):
     def test_all_page_sources_use_one_scan_and_accumulate(self) -> None:
         network = _FakeNetwork()
         window = _FakeWindow(_FakeController(network))
-        coordinator = WebSourcesCoordinator(window)
+        coordinator = self._coordinator(window)
         first_patch, second_patch = self._progress_patches()
         with first_patch, second_patch:
             network.scan_results = ScanResults(
@@ -292,7 +330,7 @@ class WebSourcesCoordinatorTests(unittest.TestCase):
     def test_scan_dedupes_and_caps_before_network_call(self) -> None:
         network = _FakeNetwork()
         window = _FakeWindow(_FakeController(network, page_limit=2))
-        coordinator = WebSourcesCoordinator(window)
+        coordinator = self._coordinator(window)
         first_patch, second_patch = self._progress_patches()
         with first_patch, second_patch:
             coordinator.on_scan_requested(
@@ -314,7 +352,7 @@ class WebSourcesCoordinatorTests(unittest.TestCase):
         network = _FakeNetwork()
         window = _FakeWindow(_FakeController(network, page_limit=1))
         window.web_sources_panel.confirm_result = False
-        coordinator = WebSourcesCoordinator(window)
+        coordinator = self._coordinator(window)
         coordinator.on_scan_requested(
             self._scan_request("https://example.com/one", "https://example.com/two")
         )
@@ -325,7 +363,7 @@ class WebSourcesCoordinatorTests(unittest.TestCase):
     def test_partial_and_hard_failures_keep_previous_results(self) -> None:
         network = _FakeNetwork()
         window = _FakeWindow(_FakeController(network))
-        coordinator = WebSourcesCoordinator(window)
+        coordinator = self._coordinator(window)
         first_patch, second_patch = self._progress_patches()
         with first_patch, second_patch:
             network.scan_results = ScanResults(
@@ -351,7 +389,7 @@ class WebSourcesCoordinatorTests(unittest.TestCase):
     def test_discovery_only_updates_linked_pages(self) -> None:
         network = _FakeNetwork()
         window = _FakeWindow(_FakeController(network))
-        coordinator = WebSourcesCoordinator(window)
+        coordinator = self._coordinator(window)
         first_patch, second_patch = self._progress_patches()
         with first_patch, second_patch:
             coordinator.on_discover_links_requested(
@@ -374,7 +412,7 @@ class WebSourcesCoordinatorTests(unittest.TestCase):
             entries=[ImportedAsset(asset=asset, source=asset.source_uri)]
         )
         window = _FakeWindow(_FakeController(network))
-        coordinator = WebSourcesCoordinator(window)
+        coordinator = self._coordinator(window)
         item = WebItem(
             url=asset.source_uri,
             name="a.png",
@@ -392,7 +430,7 @@ class WebSourcesCoordinatorTests(unittest.TestCase):
 
     def test_malformed_download_assets_are_ignored_without_crashing(self) -> None:
         window = _FakeWindow(_MalformedDownloadController())
-        coordinator = WebSourcesCoordinator(window)
+        coordinator = self._coordinator(window)
         item = WebItem(
             url="https://cdn.example.com/a.png",
             name="a.png",
@@ -408,14 +446,14 @@ class WebSourcesCoordinatorTests(unittest.TestCase):
 
     def test_diagnostics_and_invalid_requests_use_only_their_operation(self) -> None:
         window = _FakeWindow()
-        coordinator = WebSourcesCoordinator(window)
+        coordinator = self._coordinator(window)
         coordinator.on_diagnostics_requested(WebDiagnosticsRequest(url="https://example.com"))
         coordinator.on_scan_requested({"urls": ["https://example.com"]})
         coordinator.on_discover_links_requested(self._scan_request("https://example.com"))
 
-        self.assertEqual("Connection check passed", window.web_sources_panel.status_messages[0])
-        self.assertIn("invalid", window.web_sources_panel.status_messages[1].casefold())
-        self.assertIn("valid page", window.web_sources_panel.status_messages[2].casefold())
+        self.assertIn("Connection check passed", window.web_sources_panel.status_messages)
+        self.assertIn("invalid", window.web_sources_panel.status_messages[-2].casefold())
+        self.assertIn("valid page", window.web_sources_panel.status_messages[-1].casefold())
 
 
 if __name__ == "__main__":

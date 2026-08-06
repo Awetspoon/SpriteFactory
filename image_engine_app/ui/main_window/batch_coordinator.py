@@ -103,6 +103,8 @@ class _BatchUiBridge(QObject):
 
 
 class BatchCoordinator:
+    SHUTDOWN_WAIT_MS = 15_000
+
     """Owns batch-run orchestration and worker lifecycle for the main window."""
 
     def __init__(self, window: Any) -> None:
@@ -234,6 +236,36 @@ class BatchCoordinator:
         LOGGER.info("Batch cancellation requested")
         self._window.batch_manager_dialog.set_running(True)
         self._window._status("Batch cancellation requested")
+
+    def shutdown(self, *, wait: bool = False) -> bool:
+        """Request cancellation and optionally wait for the Batch thread to finish."""
+
+        worker = self._window._batch_worker
+        if worker is not None and hasattr(worker, "request_cancel"):
+            worker.request_cancel()
+
+        thread = self._window._batch_thread
+        if thread is None:
+            return True
+
+        is_running = getattr(thread, "isRunning", None)
+        if callable(is_running) and not bool(is_running()):
+            return True
+        if not wait:
+            return False
+
+        wait_for_thread = getattr(thread, "wait", None)
+        if not callable(wait_for_thread):
+            LOGGER.warning("Batch thread cannot be awaited during shutdown")
+            return False
+
+        stopped = bool(wait_for_thread(self.SHUTDOWN_WAIT_MS))
+        if not stopped:
+            LOGGER.warning(
+                "Batch thread did not stop within %s ms after cancellation",
+                self.SHUTDOWN_WAIT_MS,
+            )
+        return stopped
 
     def on_run_finished(self, report: object) -> None:
         try:

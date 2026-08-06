@@ -28,6 +28,7 @@ def execute_heavy_job(
     job: HeavyJobSpec,
     *,
     derived_cache_dir: str | Path | None,
+    output_stem: str = "final",
 ) -> HeavyJobExecutionResult:
     """Execute a heavy job by applying its effect to the asset and rendering outputs."""
 
@@ -36,14 +37,10 @@ def execute_heavy_job(
     local_source = _resolve_local_source(asset)
 
     if local_source is None:
-        return HeavyJobExecutionResult(
-            rendered_preview=False,
-        )
+        raise RuntimeError("source image is unavailable for heavy processing")
 
-    if not render_asset_preview(asset, derived_cache_dir=cache_root):
-        return HeavyJobExecutionResult(
-            rendered_preview=False,
-        )
+    if not render_asset_preview(asset, derived_cache_dir=cache_root, output_stem=output_stem):
+        raise RuntimeError("heavy processing did not produce a Final image")
 
     return HeavyJobExecutionResult(
         rendered_preview=True,

@@ -10,6 +10,7 @@ import unittest
 from PIL import Image, ImageChops, ImageSequence, ImageStat, features  # noqa: E402
 
 from image_engine_app.engine.models import SettingsState  # noqa: E402
+from image_engine_app.engine.process.errors import ProcessingCancelled  # noqa: E402
 from image_engine_app.engine.process.frame_pipeline import (  # noqa: E402
     apply_cleanup,
     apply_color_adjustments,
@@ -278,6 +279,41 @@ class FrameTransparencyTests(unittest.TestCase):
             self.assertTrue(result.is_animated)
             with Image.open(out) as image:
                 self.assertEqual((12, 12), image.size)
+
+    def test_cancelled_animated_preview_stops_without_leaving_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            src = Path(temp_dir) / "src.gif"
+            out = Path(temp_dir) / "cancelled-preview.gif"
+            frames = [
+                Image.new("RGBA", (32, 32), (index * 20, 80, 180, 255))
+                for index in range(10)
+            ]
+            frames[0].save(
+                src,
+                format="GIF",
+                save_all=True,
+                append_images=frames[1:],
+                duration=50,
+                loop=0,
+            )
+
+            checks = 0
+
+            def cancel_requested() -> bool:
+                nonlocal checks
+                checks += 1
+                return checks >= 8
+
+            with self.assertRaises(ProcessingCancelled):
+                render_source_preview(
+                    source_path=src,
+                    output_path=out,
+                    settings=SettingsState(),
+                    cancel_requested=cancel_requested,
+                )
+
+            self.assertGreaterEqual(checks, 8)
+            self.assertFalse(out.exists())
 
 
 class SourceFormatTests(unittest.TestCase):

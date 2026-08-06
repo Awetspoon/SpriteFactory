@@ -78,7 +78,7 @@ class BatchManagerDialogTests(unittest.TestCase):
 
         dialog._auto_export_action.setChecked(False)
         dialog._preview_skip_action.setChecked(False)
-        dialog._edit_source_combo.setCurrentIndex(3)
+        dialog._rules_panel.edit_source_combo.setCurrentIndex(3)
 
         options = dialog.current_options()
         self.assertFalse(options.auto_export)
@@ -94,10 +94,10 @@ class BatchManagerDialogTests(unittest.TestCase):
 
         self.assertTrue(dialog._run_btn.isEnabled())
 
-        dialog._edit_source_combo.setCurrentIndex(1)
+        dialog._rules_panel.edit_source_combo.setCurrentIndex(1)
         self.assertFalse(dialog._run_btn.isEnabled())
 
-        dialog._batch_preset_combo.setCurrentIndex(1)
+        dialog._rules_panel.preset_combo.setCurrentIndex(1)
         self.assertTrue(dialog._run_btn.isEnabled())
 
         options = dialog.current_options()
@@ -118,8 +118,8 @@ class BatchManagerDialogTests(unittest.TestCase):
             SimpleNamespace(name="GIF Safe Cleanup", label="GIF Safe Cleanup | Anim | GIF", scope_text="Anim | GIF"),
         ])
 
-        self.assertEqual("GIF Safe Cleanup | Anim | GIF", dialog._batch_preset_combo.itemText(1))
-        self.assertEqual("GIF Safe Cleanup", dialog._batch_preset_combo.itemData(1))
+        self.assertEqual("GIF Safe Cleanup | Anim | GIF", dialog._rules_panel.preset_combo.itemText(1))
+        self.assertEqual("GIF Safe Cleanup", dialog._rules_panel.preset_combo.itemData(1))
 
     def test_current_options_include_background_override(self) -> None:
         dialog = BatchManagerDialog()
@@ -127,10 +127,24 @@ class BatchManagerDialogTests(unittest.TestCase):
             ("asset-1", "sprite_a.png"),
         ])
 
-        dialog._background_combo.setCurrentIndex(2)
+        dialog._rules_panel.background_combo.setCurrentIndex(2)
 
         options = dialog.current_options()
         self.assertEqual(options.background_removal_override, "black")
+
+    def test_preset_picker_is_shown_only_for_preset_source(self) -> None:
+        dialog = BatchManagerDialog()
+        dialog.set_queue_assets([("asset-1", "sprite_a.png")])
+        dialog.set_available_presets(["Pixel Clean Upscale"])
+
+        self.assertTrue(dialog._rules_panel.preset_combo.isHidden())
+        self.assertIn("keeps the controls", dialog._rules_panel._source_hint.text().lower())
+
+        dialog._rules_panel.edit_source_combo.setCurrentIndex(1)
+
+        self.assertFalse(dialog._rules_panel.preset_combo.isHidden())
+        self.assertTrue(dialog._rules_panel.preset_combo.isEnabled())
+        self.assertIn("choose one preset", dialog._rules_panel._source_hint.text().lower())
 
     def test_update_from_event_updates_rows_incrementally_without_duplicates(self) -> None:
         dialog = BatchManagerDialog()

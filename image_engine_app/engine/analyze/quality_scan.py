@@ -11,7 +11,7 @@ from image_engine_app.engine.models import AnalysisSummary, AssetFormat
 
 @dataclass
 class QualityScanInput:
-    """Synthetic/statistical inputs for deterministic image quality heuristics."""
+    """Measured statistical inputs for deterministic image quality heuristics."""
 
     width: int
     height: int
@@ -23,10 +23,31 @@ class QualityScanInput:
     blockiness: float = 0.0
     edge_continuity: float = 0.7
     banding_likelihood: float = 0.0
+    measurement_available: bool = True
+    measurement_warning: str | None = None
 
 
 def scan_quality(stats: QualityScanInput) -> AnalysisSummary:
     """Compute analysis scores in the schema range [0, 1] using deterministic heuristics."""
+
+    resolution_need_score = _estimate_resolution_need(
+        width=stats.width,
+        height=stats.height,
+        tags=stats.classification_tags,
+    )
+    if not stats.measurement_available:
+        return AnalysisSummary(
+            blur_score=0.0,
+            noise_score=0.0,
+            compression_score=0.0,
+            edge_integrity_score=0.5,
+            resolution_need_score=resolution_need_score,
+            gif_palette_stress=None,
+            warnings=[
+                stats.measurement_warning
+                or "Source pixel analysis unavailable; no quality defects were inferred."
+            ],
+        )
 
     edge_density = clamp01(stats.edge_density)
     high_freq = clamp01(stats.high_frequency_ratio)
@@ -44,12 +65,6 @@ def scan_quality(stats: QualityScanInput) -> AnalysisSummary:
 
     edge_integrity_score = clamp01(
         (0.55 * continuity) + (0.25 * edge_density) + (0.2 * high_freq) - (0.25 * blockiness)
-    )
-
-    resolution_need_score = _estimate_resolution_need(
-        width=stats.width,
-        height=stats.height,
-        tags=stats.classification_tags,
     )
 
     warnings: list[str] = []

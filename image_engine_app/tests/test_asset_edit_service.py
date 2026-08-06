@@ -13,6 +13,11 @@ from image_engine_app.app.services import AssetEditService
 from image_engine_app.engine.models import AssetFormat, AssetRecord, ExportProfile
 from image_engine_app.engine.process.edit_baseline import capture_detected_settings
 from image_engine_app.engine.process.edit_impact import EditImpact, has_visible_settings_changes, setting_impact
+from image_engine_app.engine.process.output_limits import (
+    MAX_DPI,
+    MAX_OUTPUT_DIMENSION,
+    MAX_RESIZE_PERCENT,
+)
 
 
 def _source_asset(root: Path) -> AssetRecord:
@@ -85,6 +90,19 @@ class AssetEditServiceTests(unittest.TestCase):
             self.assertFalse(result.preview_attempted)
             self.assertEqual(final_path, asset.derived_final_path)
             self.assertEqual(300, asset.edit_state.settings.pixel.dpi)
+
+    def test_manual_output_values_use_shared_engine_bounds(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            asset = _source_asset(Path(temp_dir))
+            service = AssetEditService(derived_cache_dir=None)
+
+            service.update_setting(asset, "pixel", "resize_percent", 99_999, refresh_final=False)
+            service.update_setting(asset, "pixel", "dpi", 99_999, refresh_final=False)
+            service.update_setting(asset, "pixel", "width", 99_999, refresh_final=False)
+
+            self.assertEqual(MAX_RESIZE_PERCENT, asset.edit_state.settings.pixel.resize_percent)
+            self.assertEqual(MAX_DPI, asset.edit_state.settings.pixel.dpi)
+            self.assertEqual(MAX_OUTPUT_DIMENSION, asset.edit_state.settings.pixel.width)
 
     def test_export_profile_changes_encoding_without_rebuilding_final(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from image_engine_app.engine.models import ScaleMethod, SettingsState
 from image_engine_app.engine.process.pillow_runtime import require_pillow
+from image_engine_app.engine.process.output_limits import validate_output_size, validate_resize_percent
 from image_engine_app.engine.process.transparency import apply_transparency
 
 
@@ -27,7 +28,11 @@ def render_frame(image, settings: SettingsState, *, target_size: tuple[int, int]
         rendered = rendered.resize(desired_size, resample=resample)
 
     if target_size is not None:
-        normalized_target = (max(1, int(target_size[0])), max(1, int(target_size[1])))
+        normalized_target = validate_output_size(
+            int(target_size[0]),
+            int(target_size[1]),
+            operation="Requested output",
+        )
         if rendered.size != normalized_target:
             rendered = rendered.resize(normalized_target, resample=resample)
 
@@ -68,23 +73,31 @@ def calculate_output_size(
 ) -> tuple[int, int]:
     original_width, original_height = original
     if original_width <= 0 or original_height <= 0:
-        return max(1, original_width), max(1, original_height)
+        return validate_output_size(
+            max(1, original_width),
+            max(1, original_height),
+            operation="Source image",
+        )
+
+    normalized_resize_percent = validate_resize_percent(float(resize_percent or 100.0))
 
     if width and height:
-        return max(1, int(width)), max(1, int(height))
-    if width and not height:
+        desired = max(1, int(width)), max(1, int(height))
+    elif width and not height:
         ratio = original_height / original_width
-        return max(1, int(width)), max(1, int(round(width * ratio)))
-    if height and not width:
+        desired = max(1, int(width)), max(1, int(round(width * ratio)))
+    elif height and not width:
         ratio = original_width / original_height
-        return max(1, int(round(height * ratio))), max(1, int(height))
-    if resize_percent and abs(resize_percent - 100.0) > 0.001:
-        factor = max(0.01, float(resize_percent) / 100.0)
-        return (
+        desired = max(1, int(round(height * ratio))), max(1, int(height))
+    elif abs(normalized_resize_percent - 100.0) > 0.001:
+        factor = normalized_resize_percent / 100.0
+        desired = (
             max(1, int(round(original_width * factor))),
             max(1, int(round(original_height * factor))),
         )
-    return original_width, original_height
+    else:
+        desired = original_width, original_height
+    return validate_output_size(*desired, operation="Rendered output")
 
 
 def calculate_rendered_size(
@@ -103,9 +116,10 @@ def calculate_rendered_size(
     preview_factor = min(4.0, max(1.0, float(getattr(settings.ai, "upscale_factor", 1.0) or 1.0)))
     if preview_factor <= 1.0:
         return width, height
-    return (
+    return validate_output_size(
         max(1, int(round(width * preview_factor))),
         max(1, int(round(height * preview_factor))),
+        operation="Enhanced output",
     )
 
 
@@ -353,9 +367,10 @@ def apply_ai_preview(image, settings: SettingsState):
     rendered = image
     preview_factor = min(4.0, upscale_factor)
     if preview_factor > 1.0:
-        target = (
+        target = validate_output_size(
             max(1, int(round(rendered.width * preview_factor))),
             max(1, int(round(rendered.height * preview_factor))),
+            operation="Enhanced output",
         )
         rendered = rendered.resize(target, resample=resample_for_settings(settings))
     if deblur_strength > 1e-6:

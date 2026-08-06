@@ -12,6 +12,7 @@ from urllib.error import HTTPError, URLError
 from image_engine_app.engine.ingest.webpage_scan import (  # noqa: E402
     WebpageScanCancelledError,
     WebpageScanFilters,
+    WebpageResponseTooLargeError,
     extract_image_urls_from_html,
     fetch_html,
     scan_webpages_depth,
@@ -153,6 +154,16 @@ class WebpageScanTests(unittest.TestCase):
 
         self.assertIn("/images/retry.png", html)
         self.assertEqual(2, attempts["count"])
+
+    def test_fetch_html_rejects_responses_above_the_configured_limit(self) -> None:
+        response = _FakeResponse(b"<html>" + (b"x" * 64) + b"</html>")
+
+        with self.assertRaisesRegex(WebpageResponseTooLargeError, "32 byte scan limit"):
+            fetch_html(
+                "https://example.com/large",
+                opener=lambda *_args, **_kwargs: response,
+                max_bytes=32,
+            )
 
     def test_scan_webpage_for_images_fetches_html_with_mocked_opener(self) -> None:
         def opener(request, timeout=0):  # noqa: ANN001

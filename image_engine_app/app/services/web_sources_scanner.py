@@ -25,6 +25,7 @@ from image_engine_app.engine.ingest.web_sources_rules import (
 from image_engine_app.engine.ingest.webpage_scan import (
     WebpageScanCancelledError,
     WebpageScanFilters,
+    extract_image_urls_from_html,
     fetch_html,
 )
 
@@ -62,7 +63,6 @@ class _IndexLinkParser(HTMLParser):
 class WebSourcesScanner:
     """Scan pages without owning saved pages, downloads, or UI state."""
 
-    scan_webpage_images: Callable[..., object]
     canonicalize_download_url: Callable[[str], str]
     resolve_web_item_name: Callable[[str | None, str], str]
     extract_archive_urls: Callable[..., list[str]]
@@ -108,20 +108,20 @@ class WebSourcesScanner:
         if not image_allowed:
             image_allowed = set(ALLOWED_IMAGE_EXTS_DEFAULT)
 
-        scan = self.scan_webpage_images(
+        html = fetch_html(
             normalized_page_url,
-            max_depth=0,
-            same_domain_only=False,
-            max_pages=1,
-            dedupe_images=True,
+            opener=opener,
+            cancel_requested=cancel_requested,
+        )
+        scan = extract_image_urls_from_html(
+            html,
+            base_url=normalized_page_url,
             filters=WebpageScanFilters(
                 allowed_extensions=image_allowed,
                 dedupe=True,
                 include_srcset=True,
                 include_anchor_image_links=True,
             ),
-            opener=opener,
-            cancel_requested=cancel_requested,
         )
 
         direct_items: list[WebItem] = []
@@ -170,11 +170,6 @@ class WebSourcesScanner:
 
         if any(ext in merged_allowed for ext in ALLOWED_ARCHIVE_EXTS_DEFAULT):
             try:
-                html = fetch_html(
-                    normalized_page_url,
-                    opener=opener,
-                    cancel_requested=cancel_requested,
-                )
                 for archive_url in self.extract_archive_urls(
                     html,
                     base_url=normalized_page_url,

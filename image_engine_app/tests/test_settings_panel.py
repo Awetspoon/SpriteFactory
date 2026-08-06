@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 
 try:
-    from PySide6.QtWidgets import QApplication, QToolButton
+    from PySide6.QtWidgets import QApplication, QSizePolicy, QToolButton
 except Exception:  # pragma: no cover - optional dependency in some environments
     QApplication = None  # type: ignore[assignment]
 
@@ -23,9 +23,12 @@ from image_engine_app.engine.models import (  # noqa: E402
     AssetFormat,
     AssetRecord,
     EditMode,
+    ExportFormat,
+    ExportProfile,
     SourceImageMetadata,
 )
 from image_engine_app.ui.common.shell_tokens import SHELL_GEOMETRY  # noqa: E402
+from image_engine_app.ui.common.shell_theme import build_app_stylesheet  # noqa: E402
 from image_engine_app.ui.common.state_bindings import EngineUIState  # noqa: E402
 from image_engine_app.ui.main_window.settings_panel import SettingsPanel  # noqa: E402
 
@@ -101,6 +104,30 @@ class SettingsPanelTests(unittest.TestCase):
             self.assertTrue(panel._temperature.isEnabled())
             self.assertTrue(panel._export_format.isEnabled())
             self.assertFalse(panel._ico_sizes.isEnabled())
+        finally:
+            panel.close()
+            if owns_app and app is not None:
+                app.quit()
+
+    def test_auto_export_hint_uses_the_same_profile_policy_as_the_engine(self) -> None:
+        app, owns_app, panel, ui_state = self._setup_panel()
+
+        try:
+            asset = AssetRecord(id="asset-auto-format", original_name="sprite.png")
+            asset.format = AssetFormat.PNG
+            asset.edit_state.settings.export.export_profile = ExportProfile.WEB
+            asset.edit_state.settings.export.format = ExportFormat.AUTO
+            ui_state.set_active_asset(asset)
+
+            self.assertIn("AUTO -> WEBP", panel._export_format_hint.text())
+            self.assertTrue(panel._export_quality.isEnabled())
+
+            asset.capabilities.is_animated = True
+            asset.source_metadata.frame_count = 4
+            ui_state.set_active_asset(asset)
+
+            self.assertIn("AUTO -> GIF", panel._export_format_hint.text())
+            self.assertFalse(panel._export_quality.isEnabled())
         finally:
             panel.close()
             if owns_app and app is not None:
@@ -303,6 +330,53 @@ class SettingsPanelTests(unittest.TestCase):
             self.assertIn("12 frames", panel._gif_source_info.text())
             self.assertIn("continuous loop", panel._gif_source_info.text())
             self.assertEqual(0, panel._frame_delay.value())
+        finally:
+            panel.close()
+            if owns_app and app is not None:
+                app.quit()
+
+    def test_source_information_cards_use_full_width_without_clipped_text(self) -> None:
+        app, owns_app, panel, ui_state = self._setup_panel()
+
+        try:
+            panel.setStyleSheet(build_app_stylesheet())
+            panel.resize(SHELL_GEOMETRY.workspace_inspector_default, 760)
+            asset = AssetRecord(
+                id="asset-source-layout",
+                original_name="animated-sprite.gif",
+                format=AssetFormat.GIF,
+                dimensions_original=(1920, 1080),
+                source_metadata=SourceImageMetadata(
+                    color_mode="RGBA",
+                    dpi=300,
+                    frame_count=120,
+                    loop_count=0,
+                ),
+            )
+            asset.capabilities.has_alpha = True
+            asset.capabilities.is_animated = True
+            ui_state.set_active_asset(asset)
+            panel.show()
+            app.processEvents()
+
+            for group_name, source_label in (
+                ("Pixel and Resolution", panel._pixel_source_info),
+                ("GIF Controls", panel._gif_source_info),
+                ("Transparency", panel._background_status),
+                ("Export", panel._export_format_hint),
+                ("Export", panel._export_quality_hint),
+            ):
+                panel._toolbox.setCurrentIndex(panel._group_indices[group_name])
+                app.processEvents()
+                self.assertIsNotNone(source_label)
+                self.assertGreater(source_label.width(), 220)
+                self.assertEqual(
+                    source_label.sizePolicy().horizontalPolicy(),
+                    QSizePolicy.Policy.Expanding,
+                )
+                required_height = source_label.heightForWidth(source_label.width())
+                self.assertGreater(required_height, 0)
+                self.assertGreaterEqual(source_label.height(), required_height)
         finally:
             panel.close()
             if owns_app and app is not None:

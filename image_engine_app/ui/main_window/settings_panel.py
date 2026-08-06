@@ -36,6 +36,7 @@ from image_engine_app.engine.models import (
     normalize_background_removal_mode,
 )
 from image_engine_app.engine.analyze.background_scan import BackgroundScanResult, inspect_background_state
+from image_engine_app.engine.export.format_resolver import resolve_export_format
 from image_engine_app.engine.process.output_size import (
     CUSTOM_SIZE,
     output_size_choice_for,
@@ -432,7 +433,12 @@ class SettingsPanel(QScrollArea):
         for label in parent.findChildren(QLabel):
             label.setWordWrap(True)
             label.setMinimumWidth(0)
-            if label.objectName() != "settingsHelpText":
+            if bool(label.property("fullWidthInfo")):
+                label.setSizePolicy(
+                    QSizePolicy.Policy.Expanding,
+                    QSizePolicy.Policy.Minimum,
+                )
+            else:
                 label.setMaximumWidth(140)
         for spin in parent.findChildren(QSpinBox):
             spin.setMinimumWidth(
@@ -523,6 +529,11 @@ class SettingsPanel(QScrollArea):
             help_label = QLabel(help_text, page)
             help_label.setObjectName("settingsHelpText")
             help_label.setWordWrap(True)
+            help_label.setMinimumWidth(0)
+            help_label.setSizePolicy(
+                QSizePolicy.Policy.Expanding,
+                QSizePolicy.Policy.Minimum,
+            )
             vbox.addWidget(help_label)
 
         lock_label = QLabel("", page)
@@ -681,13 +692,24 @@ class SettingsPanel(QScrollArea):
         export_format = getattr(export_group, "format", None)
 
         selected_fmt_value = str(getattr(export_format, "value", "")).strip().lower()
-        source_fmt_value = str(getattr(getattr(asset, "format", None), "value", "")).strip().lower()
+        capabilities = getattr(asset, "capabilities", None)
+        metadata = getattr(asset, "source_metadata", None)
+        try:
+            frame_count = max(1, int(getattr(metadata, "frame_count", 1) or 1))
+        except (TypeError, ValueError, OverflowError):
+            frame_count = 1
+        is_animated = bool(getattr(capabilities, "is_animated", False)) or frame_count > 1
+        effective_format = resolve_export_format(
+            export_group,
+            has_alpha=bool(getattr(capabilities, "has_alpha", False)),
+            is_animated=is_animated,
+            frame_count=frame_count,
+        )
+        effective_fmt_value = effective_format.value
         if selected_fmt_value in {"", ExportFormat.AUTO.value}:
-            effective_fmt_value = source_fmt_value
-            effective_fmt_label = f"AUTO ({source_fmt_value.upper() if source_fmt_value else 'UNKNOWN'})"
+            effective_fmt_label = f"AUTO -> {effective_format.value.upper()}"
         else:
-            effective_fmt_value = selected_fmt_value
-            effective_fmt_label = selected_fmt_value.upper()
+            effective_fmt_label = effective_format.value.upper()
 
         lossy = effective_fmt_value in {"jpg", "jpeg", "webp"}
 

@@ -46,14 +46,19 @@ class ExportWorkflowServiceTests(unittest.TestCase):
         self.assertIn(prediction.prediction.predicted_format.upper(), label)
 
     def test_export_asset_uses_requested_output_folder(self) -> None:
+        from PIL import Image
+
         with tempfile.TemporaryDirectory() as temp_dir:
             paths = ensure_app_paths(base_dir=temp_dir)
             output_dir = Path(temp_dir) / "manual-export"
             asset = _asset(mode=EditMode.ADVANCED)
+            source = Path(temp_dir) / "sprite.png"
+            Image.new("RGBA", (64, 64), (40, 120, 210, 255)).save(source, format="PNG")
+            asset.source_uri = str(source)
+            asset.cache_path = str(source)
 
             result = export_asset(asset, app_paths=paths, export_dir=output_dir)
 
             self.assertTrue(result.success)
             self.assertTrue(result.output_path.exists())
             self.assertEqual(result.output_path.parent, output_dir)
-            self.assertTrue(result.is_stub)

@@ -75,7 +75,6 @@ def _check_structure(project_root: Path) -> tuple[bool, dict[str, Any]]:
         "run_app.ps1",
         "build_exe.ps1",
         "spritefactory.spec",
-        "BUILD_LOCK.md",
     ]
     missing = []
     for rel in required:
@@ -231,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
 
     project_root = _find_project_root()
     paths = ensure_app_paths(base_dir=args.app_data_dir)
-    # Use the app-data root directly (matches BUILD_LOCK spec).
+    # Keep generated audit reports inside the chosen app-data root.
     out_dir = paths.root
     out_dir.mkdir(parents=True, exist_ok=True)
 

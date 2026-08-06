@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+
 from image_engine_app.app.identity import APP_NAME, APP_TITLE
 from image_engine_app.app.settings_store import SessionStore
 from image_engine_app.app.ui_controller import ImageEngineUIController
 from image_engine_app.engine.models import AssetRecord, SessionState
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QAction, QActionGroup
+from PySide6.QtGui import QAction, QActionGroup, QCloseEvent
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -50,6 +52,9 @@ from image_engine_app.ui.windows.batch_manager import BatchManagerDialog
 from image_engine_app.ui.windows.preset_manager import PresetManagerDialog
 
 
+LOGGER = logging.getLogger("image_engine_app.main_window")
+
+
 class ImageEngineMainWindow(QMainWindow):
     """Main Sprite Factory window and coordinator wiring."""
 
@@ -82,6 +87,7 @@ class ImageEngineMainWindow(QMainWindow):
         self._batch_thread: object | None = None
         self._batch_worker: object | None = None
         self._batch_dialog_queue_signature: tuple[str, ...] = ()
+        self._clean_exit_confirmed = False
 
         self._badge_format = QLabel("Format --", self)
         self._badge_alpha = QLabel("Alpha --", self)
@@ -137,6 +143,34 @@ class ImageEngineMainWindow(QMainWindow):
         self._sync_export_directory_from_session(session)
         self._sync_workspace_tabs()
         self._sync_batch_dialog_items()
+        self._session_coordinator.mark_workspace_clean()
+
+    def has_unsaved_workspace_changes(self) -> bool:
+        return self._session_coordinator.has_unsaved_changes()
+
+    def clean_exit_confirmed(self) -> bool:
+        return self._clean_exit_confirmed
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
+        """Protect unsaved work and running jobs before Qt destroys the window."""
+
+        self._clean_exit_confirmed = False
+        if self.session_store is not None and not self._session_coordinator.confirm_application_close():
+            event.ignore()
+            return
+
+        if not self.shutdown_background_work(wait=True):
+            self._show_warning(
+                "Batch Still Stopping",
+                "Sprite Factory asked Batch to stop, but it is still finishing the current item. "
+                "Wait a moment, then close the app again.",
+            )
+            event.ignore()
+            return
+
+        self._clean_exit_confirmed = True
+        event.accept()
+        super().closeEvent(event)
 
     def set_active_asset(self, asset: AssetRecord | None) -> None:
         """Assign the active asset to the UI state."""
@@ -177,6 +211,11 @@ class ImageEngineMainWindow(QMainWindow):
             list(assets),
             preferred_active_id=session.active_tab_asset_id,
         )
+
+    def apply_loaded_workspace(self, loaded: object, *, source_label: str) -> None:
+        """Apply a validated workspace result through the session coordinator."""
+
+        self._session_coordinator.apply_loaded_workspace(loaded, source_label=source_label)
 
 
     def _configure_native_window_chrome(self) -> None:
@@ -993,6 +1032,15 @@ class ImageEngineMainWindow(QMainWindow):
     def _on_web_sources_preferences_changed(self, payload: object) -> None:
         self._web_sources_coordinator.on_preferences_changed(payload)
 
+    def shutdown_background_work(self, *, wait: bool = False) -> bool:
+        """Cancel window-owned background work before the Qt runtime exits."""
+
+        batch_stopped = self._batch_coordinator.shutdown(wait=wait)
+        self._web_sources_coordinator.shutdown(wait=wait)
+        self._edit_coordinator.shutdown(wait=wait)
+        self._local_import_coordinator.shutdown(wait=wait)
+        return batch_stopped
+
     def _on_batch_run_requested(self, options_obj: object) -> None:
         self._batch_coordinator.on_run_requested(options_obj)
 
@@ -1020,6 +1068,9 @@ class ImageEngineMainWindow(QMainWindow):
     def _show_error(self, title: str, message: str) -> None:
         QMessageBox.critical(self, title, message)
 
+    def _show_warning(self, title: str, message: str) -> None:
+        QMessageBox.warning(self, title, message)
+
     def _register_assets(self, assets: list[AssetRecord], *, set_active: bool) -> None:
         self._workspace_coordinator.register_assets(list(assets), set_active=set_active)
 
@@ -1036,9 +1087,13 @@ class ImageEngineMainWindow(QMainWindow):
             self._batch_dialog_queue_signature = signature
         if self.controller is not None:
             try:
-                self.batch_manager_dialog.set_available_presets(self.controller.available_preset_entries())
-            except Exception:
-                pass
+                entries = self.controller.available_preset_entries()
+            except Exception as exc:
+                LOGGER.exception("Batch preset catalog refresh failed: %s", exc)
+                self.batch_manager_dialog.set_available_presets([])
+                self._status("Batch presets unavailable: refresh the preset library, then try again")
+            else:
+                self.batch_manager_dialog.set_available_presets(entries)
         self.batch_manager_dialog.set_export_directory(self.export_bar.export_directory())
 
     def _refresh_control_presets(self) -> None:

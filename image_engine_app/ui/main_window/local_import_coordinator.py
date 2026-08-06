@@ -7,12 +7,21 @@ from typing import Any
 
 from PySide6.QtWidgets import QFileDialog
 
+from image_engine_app.engine.ingest.import_result import ImportResult
+from image_engine_app.ui.common.background_jobs import BackgroundJobRunner
+
 
 class LocalImportCoordinator:
     """Owns the File menu's two distinct add workflows."""
 
-    def __init__(self, window: Any) -> None:
+    JOB_ID = "local-import"
+
+    def __init__(self, window: Any, *, job_runner: object | None = None) -> None:
         self._window = window
+        self._runner = job_runner or BackgroundJobRunner(window, max_threads=1)
+        self._runner.succeeded.connect(self._on_import_succeeded)
+        self._runner.failed.connect(self._on_import_failed)
+        self._pending_source_label = "Import"
 
     def import_files(self) -> None:
         if not self._has_controller():
@@ -72,19 +81,33 @@ class LocalImportCoordinator:
             self._window._status("Import unavailable: controller not configured")
             return
 
-        try:
-            summary = controller.import_local_sources(
-                sources,
+        if self._runner.is_running(self.JOB_ID):
+            self._window._status("Import already running")
+            return
+
+        self._pending_source_label = source_label
+        source_snapshot = list(sources)
+        self._window._status(f"{source_label}: preparing {len(source_snapshot)} source(s)...")
+        self._runner.start(
+            self.JOB_ID,
+            lambda _progress, _cancel_requested: controller.import_local_sources(
+                source_snapshot,
                 recursive=recursive,
                 preserve_structure=preserve_structure,
                 flatten=not preserve_structure,
                 dedupe_by_hash=True,
-            )
-        except Exception as exc:
-            self._window._show_error("Import Failed", str(exc))
-            self._window._status(f"Import failed: {exc}")
-            return
+            ),
+        )
 
+    def _on_import_succeeded(self, job_id: str, result: object) -> None:
+        if job_id != self.JOB_ID:
+            return
+        if not isinstance(result, ImportResult):
+            self._on_import_failed(job_id, RuntimeError("Import returned an invalid result"))
+            return
+        self._finish_import(result, source_label=self._pending_source_label)
+
+    def _finish_import(self, summary: ImportResult, *, source_label: str) -> None:
         assets = list(summary.assets)
         if assets:
             self._window._register_assets(assets, set_active=True)
@@ -103,6 +126,16 @@ class LocalImportCoordinator:
         if not assets and not summary.duplicates and not summary.unsupported and not summary.failed:
             parts = [f"{source_label}: no importable files found"]
         self._window._status(" | ".join(parts))
+
+    def _on_import_failed(self, job_id: str, error: object) -> None:
+        if job_id != self.JOB_ID:
+            return
+        message = str(error)
+        self._window._show_error("Import Failed", message)
+        self._window._status(f"Import failed: {message}")
+
+    def shutdown(self, *, wait: bool = False) -> None:
+        self._runner.shutdown(wait=wait)
 
     def _default_import_directory(self) -> str:
         current_export = self._window.export_bar.export_directory()

@@ -59,6 +59,7 @@ class WebSourcesArchitectureTests(unittest.TestCase):
 
         self.assertIn("def scan_page(", scanner)
         self.assertIn("def discover_links(", scanner)
+        self.assertNotIn("scan_webpage_images", scanner)
         self.assertNotIn("def download_items(", scanner)
         self.assertIn("def download_items(", downloader)
         self.assertNotIn("def scan_page(", downloader)

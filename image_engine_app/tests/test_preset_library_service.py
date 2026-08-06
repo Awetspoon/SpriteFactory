@@ -50,6 +50,19 @@ class PresetLibraryTests(unittest.TestCase):
                 )
             )
 
+    def test_invalid_user_preset_value_type_is_rejected_before_persisting(self) -> None:
+        library = PresetLibrary(system_presets={})
+
+        with self.assertRaisesRegex(ValueError, "export.quality must be a whole number"):
+            library.upsert_user_preset(
+                PresetModel(
+                    name="Broken Type",
+                    description="",
+                    mode_min=EditMode.ADVANCED,
+                    settings_delta={"export": {"quality": "90"}},
+                )
+            )
+
     def test_compatible_only_does_not_fall_back_to_unusable_presets(self) -> None:
         library = PresetLibrary(
             system_presets={

@@ -5,13 +5,27 @@ from __future__ import annotations
 from functools import partial
 from typing import Any, Callable
 
-from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QLabel, QLineEdit, QSpinBox, QWidget
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFormLayout,
+    QLabel,
+    QLineEdit,
+    QSizePolicy,
+    QSpinBox,
+    QWidget,
+)
 
 from image_engine_app.engine.models import (
     BackgroundRemovalMode,
     ChromaSubsampling,
     ExportFormat,
     ScaleMethod,
+)
+from image_engine_app.engine.process.output_limits import (
+    MAX_DPI,
+    MAX_OUTPUT_DIMENSION,
+    MAX_RESIZE_PERCENT,
 )
 from image_engine_app.engine.process.output_size import CUSTOM_SIZE, OUTPUT_SIZE_CHOICES
 
@@ -29,10 +43,29 @@ def settings_group_builders(panel: Any) -> dict[str, Callable[[QFormLayout, QWid
     }
 
 
+def _full_width_info_label(
+    text: str,
+    parent: QWidget,
+    *,
+    object_name: str,
+) -> QLabel:
+    """Create an explanatory row that uses the full editor width when wrapped."""
+
+    label = QLabel(text, parent)
+    label.setObjectName(object_name)
+    label.setProperty("fullWidthInfo", True)
+    label.setWordWrap(True)
+    label.setMinimumWidth(0)
+    label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+    return label
+
+
 def build_pixel_resolution_group(panel: Any, form: QFormLayout, page: QWidget) -> None:
-    source_info = QLabel("Source data appears after an image is selected.", page)
-    source_info.setObjectName("settingsSourceInfo")
-    source_info.setWordWrap(True)
+    source_info = _full_width_info_label(
+        "Source data appears after an image is selected.",
+        page,
+        object_name="settingsSourceInfo",
+    )
     panel._pixel_source_info = source_info
     form.addRow(source_info)
 
@@ -55,21 +88,27 @@ def build_pixel_resolution_group(panel: Any, form: QFormLayout, page: QWidget) -
         ("pixel", "height"),
     )
 
-    resize = panel._new_float_spin(page, minimum=1.0, maximum=3200.0, step=10.0, default=100.0)
+    resize = panel._new_float_spin(
+        page,
+        minimum=1.0,
+        maximum=MAX_RESIZE_PERCENT,
+        step=10.0,
+        default=100.0,
+    )
     resize.setSuffix(" %")
     resize.valueChanged.connect(panel._on_resize_percent_changed)
     panel._resize_percent = resize
     panel._add_setting_row(form, "Resize % (real size)", resize, ("pixel", "resize_percent"))
 
     dpi = QSpinBox(page)
-    dpi.setRange(1, 2400)
+    dpi.setRange(1, MAX_DPI)
     dpi.setValue(72)
     dpi.valueChanged.connect(panel._on_dpi_changed)
     panel._dpi = dpi
     panel._add_setting_row(form, "DPI (metadata)", dpi, ("pixel", "dpi"))
 
     target_width = QSpinBox(page)
-    target_width.setRange(0, 32768)
+    target_width.setRange(0, MAX_OUTPUT_DIMENSION)
     target_width.setValue(0)
     target_width.setSpecialValueText("Auto")
     target_width.setToolTip("0 = Auto. Set an exact output width in pixels.")
@@ -78,7 +117,7 @@ def build_pixel_resolution_group(panel: Any, form: QFormLayout, page: QWidget) -
     panel._add_setting_row(form, "Target width (px)", target_width, ("pixel", "width"))
 
     target_height = QSpinBox(page)
-    target_height.setRange(0, 32768)
+    target_height.setRange(0, MAX_OUTPUT_DIMENSION)
     target_height.setValue(0)
     target_height.setSpecialValueText("Auto")
     target_height.setToolTip("0 = Auto. Set an exact output height in pixels.")
@@ -233,11 +272,10 @@ def build_transparency_group(panel: Any, form: QFormLayout, page: QWidget) -> No
         ("alpha", "background_removal_mode"),
     )
 
-    background_status = QLabel(page)
-    background_status.setObjectName("settingsHelpText")
-    background_status.setWordWrap(True)
-    background_status.setText(
-        "Load an asset to see whether it already has transparency or a removable white/black edge background."
+    background_status = _full_width_info_label(
+        "Load an asset to see whether it already has transparency or a removable white/black edge background.",
+        page,
+        object_name="settingsHelpText",
     )
     panel._background_status = background_status
     form.addRow(background_status)
@@ -261,9 +299,11 @@ def build_transparency_group(panel: Any, form: QFormLayout, page: QWidget) -> No
 
 
 def build_gif_controls_group(panel: Any, form: QFormLayout, page: QWidget) -> None:
-    source_info = QLabel("Source animation data appears after a GIF is selected.", page)
-    source_info.setObjectName("settingsSourceInfo")
-    source_info.setWordWrap(True)
+    source_info = _full_width_info_label(
+        "Source animation data appears after a GIF is selected.",
+        page,
+        object_name="settingsSourceInfo",
+    )
     panel._gif_source_info = source_info
     form.addRow(source_info)
 
@@ -304,14 +344,16 @@ def build_gif_controls_group(panel: Any, form: QFormLayout, page: QWidget) -> No
 
 
 def build_export_group(panel: Any, form: QFormLayout, page: QWidget) -> None:
-    format_hint = QLabel("Select an asset to enable export controls.", page)
-    format_hint.setObjectName("shellHint")
-    format_hint.setWordWrap(True)
+    format_hint = _full_width_info_label(
+        "Select an asset to enable export controls.",
+        page,
+        object_name="shellHint",
+    )
     panel._export_format_hint = format_hint
-    form.addRow("", format_hint)
+    form.addRow(format_hint)
 
     export_format = QComboBox(page)
-    export_format.addItem("Auto (profile/source)", ExportFormat.AUTO)
+    export_format.addItem("Auto (profile or GIF)", ExportFormat.AUTO)
     export_format.addItem("PNG", ExportFormat.PNG)
     export_format.addItem("WEBP", ExportFormat.WEBP)
     export_format.addItem("JPG", ExportFormat.JPG)
@@ -333,14 +375,13 @@ def build_export_group(panel: Any, form: QFormLayout, page: QWidget) -> None:
     panel._export_quality = quality
     panel._add_setting_row(form, "Lossy quality (JPEG/WEBP)", quality, ("export", "quality"))
 
-    quality_hint = QLabel(
+    quality_hint = _full_width_info_label(
         "100 = max quality/larger files. 70-85 is often a good web balance. PNG/GIF outputs usually ignore this control.",
         page,
+        object_name="shellHint",
     )
-    quality_hint.setObjectName("shellHint")
-    quality_hint.setWordWrap(True)
     panel._export_quality_hint = quality_hint
-    form.addRow("", quality_hint)
+    form.addRow(quality_hint)
 
     strip = QCheckBox("Remove metadata", page)
     strip.setChecked(True)

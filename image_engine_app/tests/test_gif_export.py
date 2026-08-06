@@ -56,7 +56,6 @@ class AnimatedGifExportTests(unittest.TestCase):
             )
 
             self.assertTrue(result.success)
-            self.assertFalse(result.is_stub)
             self.assertTrue(out.exists())
             self.assertGreater(result.bytes_written, 0)
 
@@ -99,7 +98,6 @@ class AnimatedGifExportTests(unittest.TestCase):
 
             self.assertTrue(result.success)
             self.assertEqual(result.format, ExportFormat.GIF)
-            self.assertFalse(result.is_stub)
             self.assertTrue(out.exists())
             with Image.open(out) as im:
                 self.assertTrue(bool(getattr(im, "is_animated", False)))
@@ -149,7 +147,6 @@ class AnimatedGifExportTests(unittest.TestCase):
             )
 
             self.assertTrue(result.success)
-            self.assertFalse(result.is_stub)
             self.assertTrue(out.exists())
 
             with Image.open(out) as im:

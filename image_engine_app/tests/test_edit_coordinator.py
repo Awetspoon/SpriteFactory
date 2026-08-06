@@ -17,7 +17,14 @@ except Exception:  # pragma: no cover - optional dependency in some environments
 
 from image_engine_app.app.paths import ensure_app_paths
 from image_engine_app.app.ui_controller import ImageEngineUIController
-from image_engine_app.engine.models import AssetFormat, AssetRecord, Capabilities
+from image_engine_app.engine.models import (
+    AssetFormat,
+    AssetRecord,
+    Capabilities,
+    HeavyJobSpec,
+    HeavyJobStatus,
+    HeavyTool,
+)
 from image_engine_app.engine.process.edit_baseline import capture_detected_settings
 from image_engine_app.ui.main_window.main_window import ImageEngineMainWindow
 
@@ -85,9 +92,18 @@ class EditCoordinatorTests(unittest.TestCase):
             original_refresh = controller.refresh_asset_final
             render_stems: list[str] = []
 
-            def counted_refresh(target: AssetRecord, *, output_stem: str = "final"):
+            def counted_refresh(
+                target: AssetRecord,
+                *,
+                output_stem: str = "final",
+                cancel_requested=None,
+            ):
                 render_stems.append(output_stem)
-                return original_refresh(target, output_stem=output_stem)
+                return original_refresh(
+                    target,
+                    output_stem=output_stem,
+                    cancel_requested=cancel_requested,
+                )
 
             controller.refresh_asset_final = counted_refresh  # type: ignore[method-assign]
 
@@ -120,6 +136,56 @@ class EditCoordinatorTests(unittest.TestCase):
                 self.assertTrue(final_path.exists())
                 with Image.open(final_path) as rendered:
                     self.assertGreater(int(getattr(rendered, "n_frames", 1)), 1)
+            finally:
+                window._edit_coordinator.shutdown(wait=True)
+                app.processEvents()
+                window.close()
+
+        if owns_app and app is not None:
+            app.quit()
+
+    def test_heavy_apply_runs_off_thread_and_publishes_real_result(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication.instance()
+        owns_app = app is None
+        if app is None:
+            app = QApplication([])
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "heavy.png"
+            Image.new("RGBA", (16, 12), (70, 120, 220, 255)).save(source, format="PNG")
+            asset = AssetRecord(
+                id="async-heavy",
+                original_name=source.name,
+                source_uri=str(source),
+                cache_path=str(source),
+                format=AssetFormat.PNG,
+                capabilities=Capabilities(has_alpha=True),
+                dimensions_original=(16, 12),
+                dimensions_current=(16, 12),
+                dimensions_final=(16, 12),
+            )
+            capture_detected_settings(asset)
+            asset.edit_state.settings.ai.upscale_factor = 2.0
+            asset.edit_state.queued_heavy_jobs = [
+                HeavyJobSpec(id="job-async-heavy", tool=HeavyTool.AI_UPSCALE, params={"factor": 2.0})
+            ]
+
+            controller = ImageEngineUIController(app_paths=ensure_app_paths(base_dir=root / "app-data"))
+            window = ImageEngineMainWindow(controller=controller)
+            window.set_active_asset(asset)
+            try:
+                started = time.monotonic()
+                window._on_apply_requested()
+                call_elapsed = time.monotonic() - started
+
+                self.assertLess(call_elapsed, 0.5)
+                self.assertTrue(window._edit_coordinator.apply_busy)
+                self.assertTrue(_wait_until(app, lambda: not window._edit_coordinator.apply_busy))
+                self.assertEqual(HeavyJobStatus.DONE, asset.edit_state.queued_heavy_jobs[0].status)
+                self.assertEqual((32, 24), asset.dimensions_final)
+                self.assertTrue(Path(str(asset.derived_final_path)).exists())
             finally:
                 window._edit_coordinator.shutdown(wait=True)
                 app.processEvents()

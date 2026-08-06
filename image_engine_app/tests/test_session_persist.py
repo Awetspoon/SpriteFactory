@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -10,12 +11,15 @@ import unittest
 
 
 from image_engine_app.app.paths import build_app_paths, ensure_app_paths  # noqa: E402
+from image_engine_app.app.persistence import consume_json_recovery_notices  # noqa: E402
 from image_engine_app.app.settings_store import (  # noqa: E402
     SessionStore,
+    load_json_file,
     load_path_preferences,
     load_user_settings,
     load_web_sources_settings,
     save_path_preferences,
+    save_json_file,
     save_user_settings,
     save_web_sources_settings,
 )
@@ -91,6 +95,33 @@ class UserSettingsStoreTests(unittest.TestCase):
             save_user_settings(paths, settings)
             restored = load_user_settings(paths)
             self.assertEqual(settings, restored)
+
+    def test_corrupt_user_settings_are_quarantined_and_defaults_load(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            consume_json_recovery_notices()
+            paths = ensure_app_paths(base_dir=temp_dir)
+            paths.settings_file.write_text("{broken-json", encoding="utf-8")
+
+            restored = load_user_settings(paths)
+            notices = consume_json_recovery_notices()
+
+            self.assertEqual({}, restored)
+            self.assertFalse(paths.settings_file.exists())
+            quarantined = list(paths.root.glob("settings.corrupt-*.json"))
+            self.assertEqual(1, len(quarantined))
+            self.assertEqual(1, len(notices))
+            self.assertEqual(paths.settings_file, notices[0].source_path)
+
+    def test_explicit_json_load_does_not_quarantine_user_selected_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "workspace.json"
+            target.write_text("{broken-json", encoding="utf-8")
+
+            with self.assertRaises(json.JSONDecodeError):
+                load_json_file(target)
+
+            self.assertTrue(target.exists())
+            self.assertEqual([], list(Path(temp_dir).glob("workspace.corrupt-*.json")))
 
     def test_path_preferences_defaults_and_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -275,6 +306,33 @@ class SessionStoreTests(unittest.TestCase):
             self.assertEqual(removed, 1)
             self.assertEqual(store.list_session_files(include_autosaves=True), [])
             self.assertIsNone(store.load_latest_autosave_workspace())
+
+    def test_partial_workspace_load_reports_damaged_and_missing_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = ensure_app_paths(base_dir=temp_dir)
+            store = SessionStore(paths)
+            source = Path(temp_dir) / "available.png"
+            source.write_bytes(b"source")
+
+            session = _session("session-partial", "asset-a")
+            available = _asset("asset-a", "available.png")
+            available.source_uri = str(source)
+            available.cache_path = str(source)
+            missing = _asset("asset-b", "missing.png")
+            saved = store.save_workspace(session, [available, missing], name="Partial")
+            payload = load_json_file(saved.path)
+            payload["assets"].append("not-an-asset")
+            payload["assets"].append(available.to_dict())
+            save_json_file(saved.path, payload)
+
+            loaded = store.load_workspace(saved.path)
+
+            self.assertEqual(["asset-a", "asset-b"], [asset.id for asset in loaded.assets])
+            self.assertEqual(2, loaded.skipped_asset_count)
+            self.assertEqual(1, loaded.missing_source_count)
+            self.assertEqual(2, len(loaded.warnings))
+            self.assertIn("damaged or duplicate", loaded.warnings[0])
+            self.assertIn("missing or unavailable", loaded.warnings[1])
 
 
 if __name__ == "__main__":

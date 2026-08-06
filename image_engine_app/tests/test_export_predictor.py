@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
-from image_engine_app.engine.export.exporters import ExportRequest, export_image, export_image_metadata_fallback  # noqa: E402
+from image_engine_app.engine.export.exporters import ExportRequest, export_image  # noqa: E402
 from image_engine_app.engine.export.profiles import apply_profile_defaults, get_profile_rule, profile_comparison_formats  # noqa: E402
 from image_engine_app.engine.export.size_predictor import ExportPredictorInput, predict_export_size  # noqa: E402
 from image_engine_app.engine.models import ExportFormat, ExportProfile, ExportSettings  # noqa: E402
@@ -115,44 +115,8 @@ class ExportPredictorTests(unittest.TestCase):
         self.assertTrue(any("exceeds threshold" in warning for warning in result.warnings))
 
 
-class ExporterFallbackTests(unittest.TestCase):
-    def test_metadata_fallback_export_writes_metadata_file(self) -> None:
-        settings = ExportSettings(
-            export_profile=ExportProfile.APP_ASSET,
-            format=ExportFormat.PNG,
-            quality=100,
-            compression_level=4,
-        )
-        with tempfile.TemporaryDirectory() as temp_dir:
-            out_path = Path(temp_dir) / "sprite.png"
-            result = export_image_metadata_fallback(
-                ExportRequest(
-                    output_path=out_path,
-                    width=128,
-                    height=128,
-                    export_settings=settings,
-                    asset_id="asset-001",
-                    frame_count=1,
-                    has_alpha=True,
-                )
-            )
-
-            self.assertTrue(result.success)
-            self.assertEqual(result.format, ExportFormat.PNG)
-            self.assertTrue(out_path.exists())
-            self.assertGreater(result.bytes_written, 0)
-
-            payload = json.loads(out_path.read_text(encoding="utf-8"))
-            self.assertTrue(payload["metadata_fallback_export"])
-            self.assertEqual(payload["format"], "png")
-            self.assertEqual(payload["asset_id"], "asset-001")
-            self.assertEqual(payload["width"], 128)
-            self.assertTrue(payload["has_alpha"])
-
-    @unittest.skipUnless(_pillow_available(), "Pillow required for placeholder image export test.")
-    def test_export_image_generates_placeholder_image_when_source_missing(self) -> None:
-        from PIL import Image
-
+class ExportFailureTests(unittest.TestCase):
+    def test_export_image_fails_when_source_is_missing(self) -> None:
         settings = ExportSettings(
             export_profile=ExportProfile.APP_ASSET,
             format=ExportFormat.PNG,
@@ -174,17 +138,45 @@ class ExporterFallbackTests(unittest.TestCase):
                 )
             )
 
-            self.assertTrue(result.success)
-            self.assertTrue(result.is_stub)
-            self.assertEqual("placeholder", result.fallback_kind)
-            self.assertTrue(out_path.exists())
-
-            with Image.open(out_path) as im:
-                self.assertEqual((96, 48), im.size)
+            self.assertFalse(result.success)
+            self.assertIn("source image unavailable", result.message.lower())
+            self.assertFalse(out_path.exists())
 
 
 @unittest.skipUnless(_pillow_available(), "Pillow required for real export matrix test.")
 class RealStaticExportTests(unittest.TestCase):
+    def test_failed_encode_preserves_existing_destination_and_removes_temporary_file(self) -> None:
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "source.png"
+            output = root / "output.png"
+            Image.new("RGBA", (8, 8), (40, 120, 220, 255)).save(source, format="PNG")
+            output.write_bytes(b"existing-good-output")
+
+            def fail_after_partial_write(_image, path: Path, _format, _kwargs) -> None:
+                path.write_bytes(b"partial")
+                raise OSError("simulated encoder failure")
+
+            with patch(
+                "image_engine_app.engine.export.exporters._save_image",
+                side_effect=fail_after_partial_write,
+            ):
+                result = export_image(
+                    ExportRequest(
+                        output_path=output,
+                        source_path=source,
+                        width=8,
+                        height=8,
+                        export_settings=ExportSettings(format=ExportFormat.PNG),
+                    )
+                )
+
+            self.assertFalse(result.success)
+            self.assertEqual(b"existing-good-output", output.read_bytes())
+            self.assertEqual([], list(root.glob(".*.tmp.png")))
+
     def test_export_image_writes_real_supported_static_formats(self) -> None:
         from PIL import Image
 
@@ -219,7 +211,6 @@ class RealStaticExportTests(unittest.TestCase):
                     )
 
                     self.assertTrue(result.success)
-                    self.assertFalse(result.is_stub)
                     self.assertTrue(out_path.exists())
                     self.assertGreater(result.bytes_written, 0)
 

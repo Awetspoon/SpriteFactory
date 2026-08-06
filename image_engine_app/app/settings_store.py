@@ -4,42 +4,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import json
 from pathlib import Path
 from typing import Any
 
 from image_engine_app.app.paths import AppPaths
+from image_engine_app.app.persistence.json_repository import load_json_file, save_json_file
 from image_engine_app.engine.models import AssetRecord, SessionState
-
-
-def load_json_file(path: str | Path, *, default: Any = None) -> Any:
-    """Load JSON from disk, returning `default` if the file does not exist."""
-
-    file_path = Path(path)
-    if not file_path.exists():
-        return default
-    return json.loads(file_path.read_text(encoding="utf-8"))
-
-
-def save_json_file(path: str | Path, payload: Any) -> Path:
-    """Save JSON atomically to disk."""
-
-    file_path = Path(path)
-    file_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = file_path.with_suffix(file_path.suffix + ".tmp")
-    tmp_path.write_text(
-        json.dumps(payload, indent=2, sort_keys=True),
-        encoding="utf-8",
-        newline="\n",
-    )
-    tmp_path.replace(file_path)
-    return file_path
 
 
 def load_user_settings(paths: AppPaths) -> dict[str, Any]:
     """Load user settings JSON, returning an empty dict when absent."""
 
-    payload = load_json_file(paths.settings_file, default={})
+    payload = load_json_file(paths.settings_file, default={}, recover_corrupt=True)
     if not isinstance(payload, dict):
         return {}
     return payload
@@ -227,6 +203,9 @@ class WorkspaceLoadResult:
     assets: list[AssetRecord]
     path: Path
     autosave: bool
+    skipped_asset_count: int = 0
+    missing_source_count: int = 0
+    warnings: tuple[str, ...] = ()
 
 
 class SessionStore:
@@ -359,17 +338,58 @@ class SessionStore:
         session = SessionState.from_dict(payload["session"])
         raw_assets = payload.get("assets", [])
         assets: list[AssetRecord] = []
+        skipped_asset_count = 0
+        seen_asset_ids: set[str] = set()
+        load_warnings: list[str] = []
         if isinstance(raw_assets, list):
             for item in raw_assets:
-                if isinstance(item, dict):
-                    try:
-                        assets.append(AssetRecord.from_dict(item))
-                    except Exception:
-                        continue
+                if not isinstance(item, dict):
+                    skipped_asset_count += 1
+                    continue
+                try:
+                    asset = AssetRecord.from_dict(item)
+                except Exception:
+                    skipped_asset_count += 1
+                    continue
+                if not asset.id or asset.id in seen_asset_ids:
+                    skipped_asset_count += 1
+                    continue
+                seen_asset_ids.add(asset.id)
+                assets.append(asset)
+        elif "assets" in payload:
+            load_warnings.append("The saved asset list is damaged and could not be read.")
+
+        if skipped_asset_count:
+            load_warnings.append(
+                f"Skipped {skipped_asset_count} damaged or duplicate asset record(s)."
+            )
+
+        missing_source_count = sum(1 for asset in assets if not _asset_source_is_available(asset))
+        if missing_source_count:
+            load_warnings.append(
+                f"{missing_source_count} asset source file(s) are missing or unavailable."
+            )
+
+        referenced_ids = set(session.tab_order) | set(session.pinned_tabs)
+        if session.active_tab_asset_id:
+            referenced_ids.add(session.active_tab_asset_id)
+        missing_record_count = len(referenced_ids - seen_asset_ids)
+        if missing_record_count:
+            load_warnings.append(
+                f"The workspace references {missing_record_count} asset(s) with no saved record."
+            )
 
         meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
         autosave = bool(meta.get("autosave", file_path.name.startswith(self.AUTOSAVE_PREFIX)))
-        return WorkspaceLoadResult(session=session, assets=assets, path=file_path, autosave=autosave)
+        return WorkspaceLoadResult(
+            session=session,
+            assets=assets,
+            path=file_path,
+            autosave=autosave,
+            skipped_asset_count=skipped_asset_count,
+            missing_source_count=missing_source_count,
+            warnings=tuple(load_warnings),
+        )
 
     def list_session_files(self, *, include_autosaves: bool = True) -> list[Path]:
         """List session JSON files, newest first by modification time."""
@@ -478,6 +498,20 @@ def _slugify(value: str) -> str:
     normalized = "".join(ch.lower() if ch.isalnum() else "_" for ch in value)
     normalized = "_".join(part for part in normalized.split("_") if part)
     return normalized or "session"
+
+
+def _asset_source_is_available(asset: AssetRecord) -> bool:
+    candidates = (asset.cache_path, asset.derived_final_path, asset.source_uri)
+    for raw_path in candidates:
+        value = str(raw_path or "").strip()
+        if not value or "://" in value:
+            continue
+        try:
+            if Path(value).is_file():
+                return True
+        except OSError:
+            continue
+    return False
 
 
 

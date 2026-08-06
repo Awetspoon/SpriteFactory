@@ -18,6 +18,7 @@ from .workspace_state import (
     WorkspaceTabRenderItem,
     WorkspaceTabRenderState,
 )
+from .workspace_change_tracker import WorkspaceChangeTracker
 
 __all__ = [
     "AssetProfileService",
@@ -43,4 +44,5 @@ __all__ = [
     "WorkspaceIntakeResult",
     "WorkspaceTabRenderItem",
     "WorkspaceTabRenderState",
+    "WorkspaceChangeTracker",
 ]

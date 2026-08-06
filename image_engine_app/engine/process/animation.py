@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from image_engine_app.engine.models import GifSettings
-from image_engine_app.engine.process.errors import ProcessingError, ProcessingUnavailable
+from image_engine_app.engine.process.cancellation import CancelRequested, raise_if_cancelled
+from image_engine_app.engine.process.errors import ProcessingCancelled, ProcessingError, ProcessingUnavailable
 from image_engine_app.engine.process.pillow_runtime import require_pillow
 
 
@@ -75,9 +76,11 @@ def save_animated_gif(
     preserve_canvas_size: bool = False,
     resize_resample: int | None = None,
     default_duration_ms: int = 100,
+    cancel_requested: CancelRequested | None = None,
 ) -> AnimatedGifResult:
     """Transform and encode every source frame through one shared GIF path."""
 
+    raise_if_cancelled(cancel_requested)
     Image, _, _, _ = require_pillow()
     try:
         from PIL import ImageSequence  # type: ignore
@@ -109,62 +112,82 @@ def save_animated_gif(
     logical_size: tuple[int, int] | None = None
     encoded_size: tuple[int, int] | None = None
 
-    for source_frame in ImageSequence.Iterator(source_image):
-        rendered = source_frame.convert("RGBA")
-        if frame_transform is not None:
-            rendered = frame_transform(rendered)
-        if normalized_target is not None and rendered.size != normalized_target:
-            rendered = rendered.resize(normalized_target, resample=resample)
+    output_written = False
+    try:
+        for source_frame in ImageSequence.Iterator(source_image):
+            raise_if_cancelled(cancel_requested)
+            rendered = source_frame.convert("RGBA")
+            if frame_transform is not None:
+                rendered = frame_transform(rendered)
+            raise_if_cancelled(cancel_requested)
+            if normalized_target is not None and rendered.size != normalized_target:
+                rendered = rendered.resize(normalized_target, resample=resample)
 
-        if logical_size is None:
-            logical_size = (int(rendered.size[0]), int(rendered.size[1]))
-        if preserve_canvas_size and rendered.size != source_size:
-            rendered = rendered.resize(source_size, resample=resample)
-        if encoded_size is None:
-            encoded_size = (int(rendered.size[0]), int(rendered.size[1]))
+            if logical_size is None:
+                logical_size = (int(rendered.size[0]), int(rendered.size[1]))
+            if preserve_canvas_size and rendered.size != source_size:
+                rendered = rendered.resize(source_size, resample=resample)
+            if encoded_size is None:
+                encoded_size = (int(rendered.size[0]), int(rendered.size[1]))
 
-        frame_duration = _normalize_duration(
-            getattr(source_frame, "info", {}).get("duration"),
-            default=source_duration,
-        )
-        durations.append(delay_override or frame_duration)
-        frames.append(
-            quantize_gif_frame(
-                rendered,
-                palette_size=int(getattr(settings, "palette_size", 256) or 256),
-                transparency_threshold=24,
-                dither_strength=float(getattr(settings, "dither_strength", 0.0) or 0.0),
+            frame_duration = _normalize_duration(
+                getattr(source_frame, "info", {}).get("duration"),
+                default=source_duration,
             )
+            durations.append(delay_override or frame_duration)
+            frames.append(
+                quantize_gif_frame(
+                    rendered,
+                    palette_size=int(getattr(settings, "palette_size", 256) or 256),
+                    transparency_threshold=24,
+                    dither_strength=float(getattr(settings, "dither_strength", 0.0) or 0.0),
+                )
+            )
+            raise_if_cancelled(cancel_requested)
+
+        if not frames or logical_size is None or encoded_size is None:
+            raise ProcessingError("Animated GIF source contained no frames.")
+
+        save_options: dict[str, object] = {
+            "save_all": True,
+            "append_images": frames[1:],
+            "duration": durations if len(durations) > 1 else durations[0],
+            "optimize": bool(getattr(settings, "frame_optimize", True)),
+            "disposal": disposal,
+        }
+        if bool(getattr(settings, "loop", True)):
+            raw_loop_count = getattr(settings, "loop_count", 0)
+            try:
+                loop_count = max(0, int(raw_loop_count)) if raw_loop_count is not None else 0
+            except (TypeError, ValueError, OverflowError):
+                loop_count = 0
+            save_options["loop"] = loop_count
+        else:
+            for frame in frames:
+                frame.info.pop("loop", None)
+
+        raise_if_cancelled(cancel_requested)
+        frames[0].save(output, format="GIF", **save_options)
+        output_written = True
+        raise_if_cancelled(cancel_requested)
+        return AnimatedGifResult(
+            output_path=output,
+            logical_size=logical_size,
+            encoded_size=encoded_size,
+            frame_count=len(frames),
         )
-
-    if not frames or logical_size is None or encoded_size is None:
-        raise ProcessingError("Animated GIF source contained no frames.")
-
-    save_options: dict[str, object] = {
-        "save_all": True,
-        "append_images": frames[1:],
-        "duration": durations if len(durations) > 1 else durations[0],
-        "optimize": bool(getattr(settings, "frame_optimize", True)),
-        "disposal": disposal,
-    }
-    if bool(getattr(settings, "loop", True)):
-        raw_loop_count = getattr(settings, "loop_count", 0)
-        try:
-            loop_count = max(0, int(raw_loop_count)) if raw_loop_count is not None else 0
-        except (TypeError, ValueError, OverflowError):
-            loop_count = 0
-        save_options["loop"] = loop_count
-    else:
+    except ProcessingCancelled:
+        if output_written:
+            try:
+                output.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+    finally:
         for frame in frames:
-            frame.info.pop("loop", None)
-
-    frames[0].save(output, format="GIF", **save_options)
-    return AnimatedGifResult(
-        output_path=output,
-        logical_size=logical_size,
-        encoded_size=encoded_size,
-        frame_count=len(frames),
-    )
+            close = getattr(frame, "close", None)
+            if callable(close):
+                close()
 
 
 def _normalize_duration(raw_value: object, *, default: int) -> int:

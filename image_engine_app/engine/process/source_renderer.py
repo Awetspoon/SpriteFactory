@@ -7,7 +7,8 @@ from pathlib import Path
 
 from image_engine_app.engine.models import SettingsState
 from image_engine_app.engine.process.animation import save_animated_gif
-from image_engine_app.engine.process.errors import ProcessingError, ProcessingUnavailable
+from image_engine_app.engine.process.cancellation import CancelRequested, raise_if_cancelled
+from image_engine_app.engine.process.errors import ProcessingCancelled, ProcessingError, ProcessingUnavailable
 from image_engine_app.engine.process.frame_pipeline import render_frame, resample_for_settings
 from image_engine_app.engine.process.pillow_runtime import require_pillow
 
@@ -28,9 +29,11 @@ def render_source_preview(
     source_path: str | Path,
     output_path: str | Path,
     settings: SettingsState,
+    cancel_requested: CancelRequested | None = None,
 ) -> SourceRenderResult:
     """Render a source path without depending on UI state or asset objects."""
 
+    raise_if_cancelled(cancel_requested)
     Image, _, _, _ = require_pillow()
     source = Path(source_path)
     output = Path(output_path)
@@ -38,8 +41,10 @@ def render_source_preview(
         raise ProcessingError(f"Source image does not exist: {source}")
     output.parent.mkdir(parents=True, exist_ok=True)
 
+    output_written = False
     try:
         with Image.open(source) as image:
+            raise_if_cancelled(cancel_requested)
             frame_count = max(1, int(getattr(image, "n_frames", 1) or 1))
             is_animated = bool(getattr(image, "is_animated", False)) and frame_count > 1
             if is_animated and output.suffix.lower() == ".gif":
@@ -51,6 +56,7 @@ def render_source_preview(
                     preserve_canvas_size=True,
                     resize_resample=resample_for_settings(settings),
                     default_duration_ms=100,
+                    cancel_requested=cancel_requested,
                 )
                 return SourceRenderResult(
                     output_path=animation.output_path,
@@ -61,8 +67,12 @@ def render_source_preview(
                 )
 
             image.load()
+            raise_if_cancelled(cancel_requested)
             rendered = render_frame(image, settings)
+            raise_if_cancelled(cancel_requested)
             rendered.save(output, format="PNG", optimize=True)
+            output_written = True
+            raise_if_cancelled(cancel_requested)
             size = (int(rendered.size[0]), int(rendered.size[1]))
             return SourceRenderResult(
                 output_path=output,
@@ -71,6 +81,13 @@ def render_source_preview(
                 frame_count=1,
                 is_animated=False,
             )
+    except ProcessingCancelled:
+        if output_written:
+            try:
+                output.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
     except ProcessingUnavailable:
         raise
     except ProcessingError:

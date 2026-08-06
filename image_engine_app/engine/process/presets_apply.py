@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from enum import Enum
+from dataclasses import is_dataclass
 from typing import Any
 
 from image_engine_app.engine.models import EditState, PresetModel
 from image_engine_app.engine.process.bounds import clamp_edit_state_for_mode, mode_meets_minimum
+from image_engine_app.engine.process.settings_validation import (
+    SettingsValidationError,
+    validate_settings_delta,
+)
 
 
 class PresetApplyError(Exception):
@@ -32,26 +36,22 @@ def apply_preset_to_edit_state(
 
 
 def _apply_settings_delta(settings_obj: Any, delta: dict[str, Any]) -> None:
-    if not isinstance(delta, dict):
-        raise PresetApplyError("Preset settings_delta must be a dict")
+    try:
+        validated_delta = validate_settings_delta(settings_obj, delta)
+    except SettingsValidationError as exc:
+        raise PresetApplyError(str(exc)) from exc
+
+    _assign_settings_delta(settings_obj, validated_delta)
+
+
+def _assign_settings_delta(settings_obj: Any, delta: dict[str, Any]) -> None:
+    """Assign a delta that has already passed the SettingsState schema."""
 
     for key, value in delta.items():
-        if not hasattr(settings_obj, key):
-            raise PresetApplyError(f"Unknown preset settings key: {key!r}")
-
         current = getattr(settings_obj, key)
-        if isinstance(value, dict):
-            if not hasattr(current, "__dict__"):
-                raise PresetApplyError(f"Cannot apply nested delta to non-object setting: {key!r}")
-            _apply_settings_delta(current, value)
+        if isinstance(value, dict) and is_dataclass(current):
+            _assign_settings_delta(current, value)
             continue
-
-        if isinstance(current, Enum) and not isinstance(value, current.__class__):
-            try:
-                value = current.__class__(value)
-            except Exception as exc:
-                raise PresetApplyError(f"Invalid enum value for {key!r}: {value!r}") from exc
-
         setattr(settings_obj, key, value)
 
 

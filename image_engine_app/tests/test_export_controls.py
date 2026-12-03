@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from PIL import Image, ImageSequence
+from PIL import Image, ImageCms, ImageSequence
 
 from image_engine_app.engine.export.exporters import ExportRequest, _build_save_kwargs, export_image
 from image_engine_app.engine.models import (
@@ -68,6 +68,50 @@ class ExportControlBehaviorTests(unittest.TestCase):
             with Image.open(stripped) as image:
                 self.assertIsNone(image.getexif().get(270))
                 self.assertAlmostEqual(96.0, float(image.info["dpi"][0]), delta=1.0)
+
+    def test_strip_png_and_tiff_metadata_without_changing_pixels(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "with-profile.png"
+            pixel = (40, 120, 210, 128)
+            profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+            exif = Image.Exif()
+            exif[270] = "Sprite Factory fixture"
+            Image.new("RGBA", (18, 14), pixel).save(source, icc_profile=profile, exif=exif)
+
+            for fmt in (ExportFormat.PNG, ExportFormat.TIFF):
+                for strip in (True, False):
+                    with self.subTest(format=fmt, strip=strip):
+                        output = root / f"{fmt.value}-{strip}.{fmt.value}"
+                        result = export_image(ExportRequest(
+                            output_path=output, source_path=source, width=18, height=14, dpi=144,
+                            has_alpha=True,
+                            export_settings=ExportSettings(format=fmt, strip_metadata=strip),
+                        ))
+                        self.assertTrue(result.success, result.message)
+                        with Image.open(output) as image:
+                            self.assertEqual(pixel, image.convert("RGBA").getpixel((0, 0)))
+                            self.assertAlmostEqual(144.0, float(image.info["dpi"][0]), delta=1.0)
+                            self.assertEqual(None if strip else profile, image.info.get("icc_profile"))
+                            self.assertEqual(None if strip else "Sprite Factory fixture", image.getexif().get(270))
+
+    def test_ico_padding_preserves_partial_transparency(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "rectangular.png"
+            output = root / "padded.ico"
+            pixel = (30, 90, 170, 128)
+            Image.new("RGBA", (32, 16), pixel).save(source)
+            result = export_image(ExportRequest(
+                output_path=output, source_path=source, width=32, height=16, has_alpha=True,
+                export_settings=ExportSettings(format=ExportFormat.ICO, ico_sizes=[32]),
+            ))
+            self.assertTrue(result.success, result.message)
+            with Image.open(output) as image:
+                self.assertEqual((32, 32), image.size)
+                rgba = image.convert("RGBA")
+                self.assertEqual(pixel, rgba.getpixel((16, 16)))
+                self.assertEqual(0, rgba.getpixel((16, 0))[3])
 
     def test_gif_controls_set_timing_loop_and_palette(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

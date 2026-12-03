@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.6 - 2026-12-03
+- Fixed PNG and TIFF export retaining a source colour profile when Strip metadata was selected.
+- Fixed rectangular icon export applying transparency twice when adding square padding.
+- Simplified the README so download and first-use steps are easy to find.
+
 ## 1.2.5 - 2026-08-06
 - Simplified Batch Rules so the preset chooser appears only when a batch run is configured to apply one preset.
 - Moved Final preview rendering off the main interface path and added cancellation for stale results when newer controls change.

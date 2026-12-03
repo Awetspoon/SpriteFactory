@@ -4,7 +4,7 @@ This folder holds support docs and visual assets used by the repository.
 
 ## Start Here
 
-- [Update Notes (1.2.5)](RELEASE_1.2.5.md)
+- [Update Notes (1.2.6)](RELEASE_1.2.6.md)
 - [Troubleshooting](TROUBLESHOOTING.md)
 - [Release checklist](RELEASE_CHECKLIST.md)
 - [Web sources notes](WEB_SOURCES_README.md)
@@ -12,4 +12,4 @@ This folder holds support docs and visual assets used by the repository.
 
 ## Visuals
 
-- `sprite-factory-1.2.5-ui.png`
+- `sprite-factory-1.2.6-ui.png`

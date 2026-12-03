@@ -120,6 +120,12 @@ def export_image(request: ExportRequest) -> ExportResult:
                 target_size=(target_w, target_h),
             )
 
+            if request.export_settings.strip_metadata:
+                # Pillow's PNG and TIFF encoders can inherit an ICC profile
+                # from image.info even when no metadata arguments are passed.
+                # The normalised pixels (including alpha) are already set.
+                im.info.clear()
+
             save_kwargs = _build_save_kwargs(fmt, request.export_settings)
             save_kwargs.update(source_metadata)
 
@@ -289,7 +295,9 @@ def _normalize_image_for_format(im, fmt: ExportFormat, *, prefer_alpha: bool):
         if icon.size != (side, side):
             canvas = Image.new("RGBA", (side, side), (0, 0, 0, 0))
             offset = ((side - icon.size[0]) // 2, (side - icon.size[1]) // 2)
-            canvas.paste(icon, offset, mask=icon.getchannel("A"))
+            # This is a copy into blank space, not a blend. Using the icon
+            # as its own mask applies partial transparency twice.
+            canvas.paste(icon, offset)
             icon = canvas
         return icon
     return im
